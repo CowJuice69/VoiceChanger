@@ -92,27 +92,43 @@ impl CableEndpoints {
     }
 }
 
-/// True when a playback device name looks like the VB-CABLE input end.
+/// True when a playback device name looks like the VB-CABLE input end,
+/// including the multi-channel variant ("CABLE In 16ch").
 pub fn is_vb_cable_playback(name: &str) -> bool {
-    name.to_ascii_lowercase().contains("cable input")
+    let lower = name.to_ascii_lowercase();
+    lower.contains("cable input") || lower.contains("cable in ")
 }
 
-/// True when a recording device name looks like the VB-CABLE output end.
+/// True when a recording device name looks like the VB-CABLE output end,
+/// including the multi-channel variant ("CABLE Out 16ch").
 pub fn is_vb_cable_capture(name: &str) -> bool {
-    name.to_ascii_lowercase().contains("cable output")
+    let lower = name.to_ascii_lowercase();
+    lower.contains("cable output") || lower.contains("cable out ")
 }
 
 /// Finds the VB-CABLE endpoints among the system playback/capture devices.
+/// Prefers the canonical "CABLE Input"/"CABLE Output" pair and only falls back
+/// to the multi-channel ("16ch") endpoints when the canonical ones are absent.
 pub fn detect_endpoints(playback_devices: &[String], capture_devices: &[String]) -> CableEndpoints {
+    let named = |devices: &[String], needle: &str| -> Option<String> {
+        devices
+            .iter()
+            .find(|name| name.to_ascii_lowercase().contains(needle))
+            .cloned()
+    };
     CableEndpoints {
-        playback: playback_devices
-            .iter()
-            .find(|name| is_vb_cable_playback(name))
-            .cloned(),
-        capture: capture_devices
-            .iter()
-            .find(|name| is_vb_cable_capture(name))
-            .cloned(),
+        playback: named(playback_devices, "cable input").or_else(|| {
+            playback_devices
+                .iter()
+                .find(|name| is_vb_cable_playback(name))
+                .cloned()
+        }),
+        capture: named(capture_devices, "cable output").or_else(|| {
+            capture_devices
+                .iter()
+                .find(|name| is_vb_cable_capture(name))
+                .cloned()
+        }),
     }
 }
 
@@ -289,6 +305,48 @@ mod tests {
         );
         assert!(endpoints.is_installed());
         assert!(endpoints.any());
+    }
+
+    #[test]
+    fn multichannel_cable_endpoints_are_detected_without_shadowing_the_canonical_pair() {
+        // VB-Audio also exposes "CABLE In 16ch"/"CABLE Out 16ch" endpoints.
+        let outputs = vec![
+            "CABLE In 16ch (VB-Audio Virtual Cable)".to_string(),
+            "CABLE Input (VB-Audio Virtual Cable)".to_string(),
+            "Realtek Digital Output (Realtek(R) Audio)".to_string(),
+        ];
+        let inputs = vec![
+            "CABLE Out 16ch (VB-Audio Virtual Cable)".to_string(),
+            "CABLE Output (VB-Audio Virtual Cable)".to_string(),
+        ];
+        let endpoints = detect_endpoints(&outputs, &inputs);
+        assert_eq!(
+            endpoints.playback.as_deref(),
+            Some("CABLE Input (VB-Audio Virtual Cable)")
+        );
+        assert_eq!(
+            endpoints.capture.as_deref(),
+            Some("CABLE Output (VB-Audio Virtual Cable)")
+        );
+
+        // Without the canonical endpoints, the 16ch pair is used.
+        let only_16 = detect_endpoints(&outputs[..1], &inputs[..1]);
+        assert_eq!(
+            only_16.playback.as_deref(),
+            Some("CABLE In 16ch (VB-Audio Virtual Cable)")
+        );
+        assert_eq!(
+            only_16.capture.as_deref(),
+            Some("CABLE Out 16ch (VB-Audio Virtual Cable)")
+        );
+        assert!(only_16.is_installed());
+
+        // The 16ch input is still a virtual cable, never a real speaker.
+        assert!(is_vb_cable_playback("CABLE In 16ch (VB-Audio Virtual Cable)"));
+        assert!(is_vb_cable_capture("CABLE Out 16ch (VB-Audio Virtual Cable)"));
+        assert!(!is_vb_cable_playback(
+            "Realtek Digital Output (Realtek(R) Audio)"
+        ));
     }
 
     #[test]

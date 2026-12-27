@@ -4,6 +4,8 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod ui_kit;
+
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::Ordering;
@@ -43,14 +45,17 @@ const DEVICE_REFRESH_INTERVAL: Duration = Duration::from_secs(3);
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([700.0, 780.0])
-            .with_min_inner_size([560.0, 600.0]),
+            .with_inner_size([820.0, 944.0])
+            .with_min_inner_size([660.0, 720.0]),
         ..Default::default()
     };
     eframe::run_native(
         "VoiceChanger",
         options,
-        Box::new(|_cc| Ok(Box::new(VoiceChangerApp::new()))),
+        Box::new(|cc| {
+            ui_kit::install(&cc.egui_ctx);
+            Ok(Box::new(VoiceChangerApp::new()))
+        }),
     )
 }
 
@@ -58,15 +63,23 @@ fn lin_to_db(linear: f32) -> f32 {
     20.0 * linear.max(1e-6).log10()
 }
 
+/// Label shown for a processing-block size (milliseconds).
+fn block_label(ms: u32) -> String {
+    match ms {
+        100 => "100 ms (mínima)".to_string(),
+        300 => "300 ms (recomendado)".to_string(),
+        other => format!("{other} ms"),
+    }
+}
+
 /// Where the processed audio should go (main screen choice).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum OutputGoal {
-    /// Default speakers/headphones (monitor).
+    /// Speakers/headphones (monitor): Windows default output or any real
+    /// speaker/headphone picked automatically or in "Avançado".
     Speakers,
-    /// VB-Cable virtual microphone.
+    /// VB-Cable virtual microphone (render to the cable input end).
     VirtualMic,
-    /// A specific device picked in the advanced panel.
-    Custom,
 }
 
 /// Opens a folder in the Windows Explorer, creating it if needed.
@@ -112,6 +125,12 @@ struct VoiceChangerApp {
     rvc_notice: Option<String>,
     /// Whether the main screen is showing the "Voz real (IA)" tab.
     rvc_tab: bool,
+    /// Whether the voice dropdown is expanded (inline list under the field).
+    voice_menu_open: bool,
+    /// Whether the processing-block dropdown is expanded.
+    block_menu_open: bool,
+    /// Whether the "Avançado e diagnóstico" footer section is expanded.
+    advanced_open: bool,
     base_ready: bool,
     base_downloading: bool,
     base_download_rx: Option<Receiver<Result<(), String>>>,
@@ -237,6 +256,9 @@ impl VoiceChangerApp {
             rvc_chunk_ms,
             rvc_notice,
             rvc_tab,
+            voice_menu_open: false,
+            block_menu_open: false,
+            advanced_open: false,
             base_ready,
             base_downloading: false,
             base_download_rx: None,
@@ -580,50 +602,73 @@ impl VoiceChangerApp {
     }
 
     fn ui_step_voice(&mut self, ui: &mut egui::Ui) {
-        ui.label(
-            egui::RichText::new("1. Escolha como sua voz vai soar")
-                .size(17.0)
-                .strong(),
-        );
+        ui_kit::step_header(ui, "1", "Escolha como sua voz vai soar");
+        ui.add_space(8.0);
+
         let previous_tab = self.rvc_tab;
-        ui.horizontal(|ui| {
-            ui.selectable_value(
-                &mut self.rvc_tab,
-                false,
-                egui::RichText::new("Efeitos de voz (rápido)").size(15.0),
-            );
-            ui.selectable_value(
-                &mut self.rvc_tab,
-                true,
-                egui::RichText::new("Voz real (IA) (~0,6 s)").size(15.0),
-            );
+        ui_kit::card_frame().show(ui, |ui| {
+            // Segmento de abas com selo de velocidade.
+            egui::Frame::new()
+                .fill(ui_kit::TAB_BG)
+                .inner_margin(egui::Margin::symmetric(8, 6))
+                .corner_radius(egui::CornerRadius {
+                    nw: 17,
+                    ne: 17,
+                    sw: 0,
+                    se: 0,
+                })
+                .show(ui, |ui| {
+                    let gap = 6.0;
+                    let tab_w = ((ui.available_width() - gap) / 2.0).floor();
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = gap;
+                        if ui_kit::tab_button(ui, tab_w, "Efeitos de voz", "rápido", !self.rvc_tab)
+                            .clicked()
+                        {
+                            self.rvc_tab = false;
+                        }
+                        if ui_kit::tab_button(ui, tab_w, "Voz real (IA)", "~0,6 s", self.rvc_tab)
+                            .clicked()
+                        {
+                            self.rvc_tab = true;
+                        }
+                    });
+                });
+            if self.rvc_tab != previous_tab && !self.rvc_tab && self.rvc_selected.is_some() {
+                // Voltou para Efeitos: desliga a voz IA (e reinicia o motor se preciso).
+                self.rvc_selected = None;
+                self.on_rvc_changed();
+            }
+            // Conteúdo da aba, com respiro interno.
+            egui::Frame::new()
+                .inner_margin(egui::Margin {
+                    left: 20,
+                    right: 20,
+                    top: 10,
+                    bottom: 10,
+                })
+                .show(ui, |ui| {
+                    if self.rvc_tab {
+                        self.ui_ai_tab(ui);
+                    } else {
+                        self.ui_effects_tab(ui);
+                    }
+                });
         });
-        if self.rvc_tab != previous_tab && !self.rvc_tab && self.rvc_selected.is_some() {
-            // Voltou para Efeitos: desliga a voz IA (e reinicia o motor se preciso).
-            self.rvc_selected = None;
-            self.on_rvc_changed();
-        }
-        ui.add_space(4.0);
-        if self.rvc_tab {
-            self.ui_ai_tab(ui);
-        } else {
-            self.ui_effects_tab(ui);
-        }
     }
 
     fn ui_effects_tab(&mut self, ui: &mut egui::Ui) {
-        ui.small(
+        ui_kit::hint_text(
+            ui,
             "Escolha um efeito pronto abaixo. Funciona offline e tem latência baixa (~30 ms).",
         );
-        ui.add_space(2.0);
+        ui.add_space(6.0);
         let mut clicked = None;
         ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
             for (index, preset) in self.presets.iter().enumerate() {
                 let selected = self.selected_preset == Some(index);
-                if ui
-                    .selectable_label(selected, egui::RichText::new(&preset.name).size(14.0))
-                    .clicked()
-                {
+                if ui_kit::chip_button(ui, &preset.name, selected).clicked() {
                     clicked = Some(index);
                 }
             }
@@ -633,16 +678,21 @@ impl VoiceChangerApp {
             self.notice = None;
         }
         if self.selected_preset.is_none() {
-            ui.small("Você está com ajustes manuais (fora dos presets).");
+            ui_kit::hint_text(ui, "Você está com ajustes manuais (fora dos presets).");
         }
-
-        ui.collapsing(
-            "Ajustes avançados de efeitos (pitch, timbre, gate, EQ, efeitos)",
-            |ui| {
-                self.ui_controls(ui);
-            },
-        );
-        ui.collapsing("Meus presets (salvar, excluir, restaurar)", |ui| {
+        ui.add_space(6.0);
+        egui::CollapsingHeader::new(
+            egui::RichText::new("Ajustes avançados de efeitos (pitch, timbre, gate, EQ, efeitos)")
+                .font(ui_kit::semibold(13.0)),
+        )
+        .show(ui, |ui| {
+            self.ui_controls(ui);
+        });
+        egui::CollapsingHeader::new(
+            egui::RichText::new("Meus presets (salvar, excluir, restaurar)")
+                .font(ui_kit::semibold(13.0)),
+        )
+        .show(ui, |ui| {
             self.ui_preset_manager(ui);
         });
     }
@@ -676,251 +726,491 @@ impl VoiceChangerApp {
     }
 
     fn ui_ai_tab(&mut self, ui: &mut egui::Ui) {
-        ui.small(
-            "Transforma sua voz em outra voz usando IA local (RVC). O modo padrão prioriza \
-             qualidade (~0,6 s de atraso); para latência mínima use \"Efeitos de voz\" ou o \
-             botão \"Latência mínima\".",
-        );
-
-        // Modelos básicos (ContentVec + RMVPE)
-        if self.base_ready {
-            ui.colored_label(
-                egui::Color32::from_rgb(46, 160, 88),
-                "✓ Modelos básicos de IA prontos",
-            );
-        } else {
-            ui.colored_label(
-                egui::Color32::from_rgb(200, 140, 30),
-                "Para usar voz real, baixe primeiro os modelos básicos (~740 MB, só uma vez):",
-            );
-            if self.base_downloading {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label("Baixando modelos básicos...");
-                });
-                if let Ok(progress) = self.base_download_progress.lock() {
-                    let (name, done, total) = (progress.0.clone(), progress.1, progress.2);
-                    let frac = if total > 0 {
-                        done as f32 / total as f32
-                    } else {
-                        0.0
-                    };
-                    ui.add(egui::ProgressBar::new(frac.clamp(0.0, 1.0)).text(format!(
-                        "{name}: {:.0} / {:.0} MB",
-                        done as f64 / 1_000_000.0,
-                        total as f64 / 1_000_000.0
-                    )));
-                }
-            } else if ui.button("Baixar modelos básicos (~740 MB)").clicked() {
-                self.start_base_download();
-            }
-            ui.small(
-                "Grátis e de código aberto (ContentVec + RMVPE, licença MIT; SHA-256 verificado).",
-            );
-        }
-
-        ui.add_space(4.0);
-
-        // Vozes RVC instaladas
-        let voices = self.rvc_models.clone();
-        if voices.is_empty() {
-            ui.label(egui::RichText::new("Nenhuma voz instalada ainda.").strong());
-            ui.small(
-                "Para adicionar uma voz, coloque uma pasta com dois arquivos (rvc.json e o modelo \
-                 .onnx) na pasta de vozes. Use somente vozes suas ou com permissão.",
-            );
-            ui.horizontal(|ui| {
-                if ui.button("Abrir pasta de vozes").clicked() {
-                    open_folder(&self.models_root.join(vc_rvc::RVC_DIR));
-                    self.rvc_notice = Some(format!(
-                        "Pasta aberta: {}. Depois de colocar a voz, clique em \"Procurar vozes novamente\".",
-                        self.models_root.join(vc_rvc::RVC_DIR).display()
-                    ));
-                }
-                if ui.button("Procurar vozes novamente").clicked() {
-                    self.rvc_models = vc_rvc::discover_rvc_models(&self.models_root);
-                    self.rvc_notice = Some(format!("Vozes encontradas: {}.", self.rvc_models.len()));
+        // ---- Rótulo "VOZ" + status dos modelos básicos ----
+        ui.horizontal(|ui| {
+            ui_kit::micro_label(ui, "VOZ");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if self.base_ready {
+                    ui_kit::check_line(ui, "Modelos básicos de IA prontos", ui_kit::ACCENT_TEXT);
                 }
             });
-        } else {
-            ui.horizontal(|ui| {
-                ui.label("Voz:");
-                let mut new_selection = self.rvc_selected.clone();
-                let selected_text = self
-                    .rvc_selected
-                    .as_ref()
-                    .and_then(|id| voices.iter().find(|voice| voice.id == *id))
-                    .map(|voice| voice.manifest.name.clone())
-                    .unwrap_or_else(|| "Escolha uma voz...".to_string());
-                egui::ComboBox::from_id_salt("rvc_voice_combo")
-                    .selected_text(selected_text)
-                    .width(320.0)
-                    .show_ui(ui, |ui| {
-                        for voice in &voices {
-                            ui.selectable_value(
-                                &mut new_selection,
-                                Some(voice.id.clone()),
-                                format!("{} ({})", voice.manifest.name, voice.id),
-                            );
-                        }
-                    });
-                if new_selection != self.rvc_selected {
-                    self.rvc_selected = new_selection;
-                    self.on_rvc_changed();
-                }
-                if ui.button("Abrir pasta").clicked() {
-                    open_folder(&self.models_root.join(vc_rvc::RVC_DIR));
-                }
-                if ui.button("Atualizar").clicked() {
-                    self.rvc_models = vc_rvc::discover_rvc_models(&self.models_root);
-                    self.rvc_notice =
-                        Some(format!("Vozes encontradas: {}.", self.rvc_models.len()));
-                }
-            });
-        }
+        });
 
-        // Voz selecionada: ajustes + status
-        let selected_voice = self
-            .rvc_selected
-            .as_ref()
-            .and_then(|id| self.rvc_models.iter().find(|voice| voice.id == *id))
-            .cloned();
-        if let Some(voice) = selected_voice {
-            let manifest = voice.manifest.clone();
-            ui.add_space(2.0);
-            ui.small(format!("{} — {}", manifest.name, manifest.description));
-            ui.collapsing("Ajustes da voz (IA)", |ui| {
-                let transpose_changed = ui
-                    .add(
-                        egui::Slider::new(&mut self.rvc_transpose, -12.0..=12.0)
-                            .text("Tom (transpose)")
-                            .suffix(" st")
-                            .step_by(1.0),
+        // Modelos básicos (ContentVec + RMVPE) pendentes: painel de download.
+        if !self.base_ready {
+            ui.add_space(6.0);
+            ui_kit::warn_panel().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(
+                    egui::RichText::new(
+                        "Para usar voz real, baixe primeiro os modelos básicos (~740 MB, só uma vez):",
                     )
-                    .changed();
-                if transpose_changed {
-                    self.mark_dirty();
-                    if self.engine.is_some() {
-                        self.restart_engine_if_running();
-                    }
-                }
-
-                ui.horizontal(|ui| {
-                    ui.label("Bloco de processamento:");
-                    let current_ms = self.rvc_chunk_ms.unwrap_or(vc_rvc::DEFAULT_CHUNK_MS);
-                    let mut new_ms = current_ms;
-                    egui::ComboBox::from_id_salt("rvc_chunk_combo")
-                        .selected_text(format!("{current_ms} ms"))
-                        .width(130.0)
-                        .show_ui(ui, |ui| {
-                            for option in [100u32, 150, 200, 250, 300, 400, 500, 750, 1000] {
-                                let label = match option {
-                                    100 => "100 ms (mínima)".to_string(),
-                                    300 => "300 ms (recomendado)".to_string(),
-                                    other => format!("{other} ms"),
-                                };
-                                ui.selectable_value(&mut new_ms, option, label);
-                            }
-                        });
-                    if new_ms != current_ms {
-                        self.rvc_chunk_ms = Some(new_ms);
-                        self.mark_dirty();
-                        if self.engine.is_some() {
-                            self.restart_engine_if_running();
-                        }
-                    }
-                });
-                ui.small(
-                    "Menor = menos atraso (modo turbo, sem contexto extra); maior = mais \
-                     contexto e qualidade. Blocos de 150 ms ou mais usam 300 ms de contexto à \
-                     esquerda e alinhamento SOLA automático entre blocos.",
+                    .font(ui_kit::semibold(12.5))
+                    .color(egui::Color32::from_rgb(236, 192, 98)),
                 );
-
-                if ui
-                    .button("Latência mínima (100 ms + efeitos neutros)")
+                ui.add_space(4.0);
+                if self.base_downloading {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label("Baixando modelos básicos...");
+                    });
+                    if let Ok(progress) = self.base_download_progress.lock() {
+                        let (name, done, total) = (progress.0.clone(), progress.1, progress.2);
+                        let frac = if total > 0 {
+                            done as f32 / total as f32
+                        } else {
+                            0.0
+                        };
+                        ui.add(egui::ProgressBar::new(frac.clamp(0.0, 1.0)).text(format!(
+                            "{name}: {:.0} / {:.0} MB",
+                            done as f64 / 1_000_000.0,
+                            total as f64 / 1_000_000.0
+                        )));
+                    }
+                } else if ui
+                    .button(
+                        egui::RichText::new("Baixar modelos básicos (~740 MB)")
+                            .font(ui_kit::semibold(13.0)),
+                    )
                     .clicked()
                 {
-                    self.rvc_chunk_ms = Some(100);
-                    if let Some(index) = self.presets.iter().position(|p| p.name == "Natural") {
-                        self.params = self.presets[index].to_dsp();
-                        self.selected_preset = Some(index);
-                    } else {
-                        self.params = DspParams::default();
-                        self.selected_preset = None;
+                    self.start_base_download();
+                }
+                ui_kit::hint_text(
+                    ui,
+                    "Grátis e de código aberto (ContentVec + RMVPE, licença MIT; SHA-256 verificado).",
+                );
+            });
+        }
+
+        ui.add_space(2.0);
+
+        // ---- Vozes RVC instaladas ----
+        let voices = self.rvc_models.clone();
+        if voices.is_empty() {
+            ui_kit::soft_panel().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(
+                    egui::RichText::new("Nenhuma voz instalada ainda.")
+                        .font(ui_kit::semibold(13.5))
+                        .color(ui_kit::TEXT),
+                );
+                ui.add_space(2.0);
+                ui_kit::hint_text(
+                    ui,
+                    "Para adicionar uma voz, coloque uma pasta com dois arquivos (rvc.json e o \
+                     modelo .onnx) na pasta de vozes. Use somente vozes suas ou com permissão.",
+                );
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Abrir pasta de vozes").clicked() {
+                        open_folder(&self.models_root.join(vc_rvc::RVC_DIR));
+                        self.rvc_notice = Some(format!(
+                            "Pasta aberta: {}. Depois de colocar a voz, clique em \"Procurar vozes novamente\".",
+                            self.models_root.join(vc_rvc::RVC_DIR).display()
+                        ));
                     }
-                    self.shared.params.store(&self.params);
-                    self.mark_dirty();
-                    self.rvc_notice = Some(
-                        "Modo latência mínima ativado: bloco de 100 ms (turbo, sem contexto) e \
-                         efeitos neutros."
-                            .to_string(),
+                    if ui.button("Procurar vozes novamente").clicked() {
+                        self.rvc_models = vc_rvc::discover_rvc_models(&self.models_root);
+                        self.rvc_notice =
+                            Some(format!("Vozes encontradas: {}.", self.rvc_models.len()));
+                    }
+                });
+            });
+        } else {
+            // A seleção persistida pode apontar para uma voz removida.
+            if self
+                .rvc_selected
+                .as_ref()
+                .is_some_and(|id| !voices.iter().any(|voice| &voice.id == id))
+            {
+                self.rvc_selected = None;
+            }
+            let selected = self
+                .rvc_selected
+                .as_ref()
+                .and_then(|id| voices.iter().find(|voice| &voice.id == id))
+                .cloned();
+            let (name, meta, tag) = match &selected {
+                Some(voice) => {
+                    let m = &voice.manifest;
+                    let khz = m.sample_rate as f32 / 1000.0;
+                    let khz = if (khz - khz.round()).abs() < 0.05 {
+                        format!("{khz:.0}")
+                    } else {
+                        format!("{khz:.1}").replace('.', ",")
+                    };
+                    let license = m
+                        .license
+                        .split(['(', ';', ','])
+                        .next()
+                        .unwrap_or(&m.license)
+                        .trim();
+                    let mut meta = format!("RVC v2 · {khz} kHz · licença {license}");
+                    if !m.consent.trim().is_empty() {
+                        meta.push_str(" · consentimento declarado");
+                    }
+                    (m.name.clone(), meta, "IA")
+                }
+                None => (
+                    "Escolha uma voz...".to_string(),
+                    format!("{} voz(es) instalada(s) — clique para escolher", voices.len()),
+                    "",
+                ),
+            };
+            let field_resp =
+                ui_kit::voice_field(ui, ui.available_width(), &name, &meta, tag, self.voice_menu_open);
+            if field_resp.clicked() {
+                self.voice_menu_open = !self.voice_menu_open;
+                self.block_menu_open = false;
+            }
+            if self.voice_menu_open {
+                ui.add_space(6.0);
+                ui_kit::soft_panel().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    let mut chosen: Option<String> = None;
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+                        for voice in &voices {
+                            let is_selected =
+                                self.rvc_selected.as_deref() == Some(voice.id.as_str());
+                            if ui_kit::chip_button(ui, &voice.manifest.name, is_selected).clicked()
+                            {
+                                chosen = Some(voice.id.clone());
+                            }
+                        }
+                    });
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Abrir pasta").clicked() {
+                            open_folder(&self.models_root.join(vc_rvc::RVC_DIR));
+                        }
+                        if ui.button("Atualizar").clicked() {
+                            self.rvc_models = vc_rvc::discover_rvc_models(&self.models_root);
+                            self.rvc_notice =
+                                Some(format!("Vozes encontradas: {}.", self.rvc_models.len()));
+                        }
+                    });
+                    if let Some(id) = chosen {
+                        self.rvc_selected = Some(id);
+                        self.voice_menu_open = false;
+                        self.on_rvc_changed();
+                    }
+                });
+            }
+        }
+
+        // ---- Ajustes da voz selecionada + status ----
+        let Some(voice) = self
+            .rvc_selected
+            .as_ref()
+            .and_then(|id| self.rvc_models.iter().find(|voice| &voice.id == id))
+            .cloned()
+        else {
+            if let Some(notice) = &self.rvc_notice {
+                ui.add_space(6.0);
+                ui_kit::hint_text(ui, notice);
+            }
+            return;
+        };
+        let manifest = voice.manifest.clone();
+
+        ui_kit::divider(ui);
+
+        // Cabeçalhos alinhados: Tom (com valor) | Bloco de processamento.
+        let total_w = ui.available_width();
+        let gap = 24.0;
+        let col1_w = ((total_w - gap) * 0.49).floor();
+        let col2_w = total_w - gap - col1_w;
+        let current_ms = self.rvc_chunk_ms.unwrap_or(vc_rvc::DEFAULT_CHUNK_MS);
+        let mut transpose_changed = false;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            ui.allocate_ui_with_layout(
+                egui::vec2(col1_w, 0.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.set_width(col1_w);
+                    ui_kit::micro_label(ui, "TOM (TRANSPOSE)");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let value = format!("{:.0} st", self.rvc_transpose);
+                        ui_kit::value_pill(ui, &value);
+                    });
+                },
+            );
+            ui.allocate_ui_with_layout(
+                egui::vec2(col2_w, 0.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.set_width(col2_w);
+                    ui_kit::micro_label(ui, "BLOCO DE PROCESSAMENTO");
+                },
+            );
+        });
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            ui.allocate_ui_with_layout(
+                egui::vec2(col1_w, 0.0),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.set_width(col1_w);
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.spacing_mut().slider_width = col1_w - 8.0;
+                    // Rail mais claro e alça com anel verde (como no mockup).
+                    ui.scope(|ui| {
+                        let visuals = ui.visuals_mut();
+                        let ring = egui::Stroke::new(3.0, egui::Color32::from_rgb(43, 199, 118));
+                        visuals.widgets.inactive.bg_fill = egui::Color32::from_rgb(45, 54, 66);
+                        visuals.widgets.inactive.fg_stroke = ring;
+                        visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(52, 63, 77);
+                        visuals.widgets.hovered.fg_stroke =
+                            egui::Stroke::new(3.0, ui_kit::ACCENT);
+                        visuals.widgets.active.bg_fill = egui::Color32::from_rgb(52, 63, 77);
+                        visuals.widgets.active.fg_stroke =
+                            egui::Stroke::new(3.0, ui_kit::ACCENT);
+                        let slider = egui::Slider::new(&mut self.rvc_transpose, -12.0..=12.0)
+                            .show_value(false)
+                            .step_by(1.0);
+                        if ui.add(slider).changed() {
+                            transpose_changed = true;
+                        }
+                    });
+                    // Escala do slider: -12 / 0 / +12.
+                    let (row, _) =
+                        ui.allocate_exact_size(egui::vec2(col1_w, 13.0), egui::Sense::hover());
+                    let p = ui.painter();
+                    let col = ui_kit::MUTED;
+                    let font = ui_kit::regular(10.5);
+                    p.text(
+                        egui::pos2(row.left(), row.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        "−12",
+                        font.clone(),
+                        col,
                     );
+                    p.text(
+                        egui::pos2(row.center().x, row.center().y),
+                        egui::Align2::CENTER_CENTER,
+                        "0",
+                        font.clone(),
+                        col,
+                    );
+                    p.text(
+                        egui::pos2(row.right(), row.center().y),
+                        egui::Align2::RIGHT_CENTER,
+                        "+12",
+                        font,
+                        col,
+                    );
+                },
+            );
+            ui.allocate_ui_with_layout(
+                egui::vec2(col2_w, 0.0),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.set_width(col2_w);
+                    let label = block_label(current_ms);
+                    if ui_kit::select_field(ui, col2_w, &label, self.block_menu_open).clicked() {
+                        self.block_menu_open = !self.block_menu_open;
+                        self.voice_menu_open = false;
+                    }
+                },
+            );
+        });
+        if transpose_changed {
+            self.mark_dirty();
+            if self.engine.is_some() {
+                self.restart_engine_if_running();
+            }
+        }
+        if self.block_menu_open {
+            ui.add_space(6.0);
+            ui_kit::soft_panel().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let mut chosen: Option<u32> = None;
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+                    for option in [100u32, 150, 200, 250, 300, 400, 500, 750, 1000] {
+                        if ui_kit::chip_button(ui, &block_label(option), option == current_ms)
+                            .clicked()
+                        {
+                            chosen = Some(option);
+                        }
+                    }
+                });
+                if let Some(ms) = chosen {
+                    self.rvc_chunk_ms = Some(ms);
+                    self.block_menu_open = false;
+                    self.mark_dirty();
                     if self.engine.is_some() {
                         self.restart_engine_if_running();
                     }
                 }
-                if estimate_dsp_latency_ms(48_000.0, &self.params) > 0.5 {
-                    ui.small(
-                        "Dica: os efeitos de pitch/formants adicionam latência; use o botão acima \
-                         ou o preset Natural para o mínimo.",
-                    );
+            });
+        }
+
+        // Dica + botão "Latência mínima".
+        ui.add_space(4.0);
+        let mut minimal_clicked = false;
+        ui.horizontal(|ui| {
+            let total = ui.available_width();
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let ghost = ui_kit::ghost_button(ui, "Latência mínima");
+                let hint_w = (total - ghost.rect.width() - 18.0).max(160.0);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(hint_w, 0.0),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.set_width(hint_w);
+                        let (ic, _) =
+                            ui.allocate_exact_size(egui::vec2(15.0, 18.0), egui::Sense::hover());
+                        let c = ic.center();
+                        let p = ui.painter();
+                        let info_col = egui::Color32::from_rgb(125, 139, 153);
+                        p.circle_stroke(c, 6.5, egui::Stroke::new(1.5, info_col));
+                        p.line_segment(
+                            [egui::pos2(c.x, c.y - 1.2), egui::pos2(c.x, c.y + 3.4)],
+                            egui::Stroke::new(1.6, info_col),
+                        );
+                        p.circle_filled(egui::pos2(c.x, c.y - 3.8), 1.1, info_col);
+                        ui.add_space(1.0);
+                        let mut job = egui::text::LayoutJob::default();
+                        job.wrap.max_width = (hint_w - 24.0).max(80.0);
+                        job.append(
+                            "Contexto + SOLA: ",
+                            0.0,
+                            ui_kit::fmt(
+                                ui_kit::semibold(12.0),
+                                egui::Color32::from_rgb(207, 216, 225),
+                            ),
+                        );
+                        job.append(
+                            "blocos de 150 ms ou mais enxergam até 300 ms do áudio anterior e alinham a fase antes do crossfade.",
+                            0.0,
+                            ui_kit::fmt(ui_kit::regular(12.0), ui_kit::TEXT_2),
+                        );
+                        ui.add(
+                            egui::Label::new(job)
+                                .selectable(false)
+                                .wrap_mode(egui::TextWrapMode::Wrap),
+                        );
+                    },
+                );
+                if ghost.clicked() {
+                    minimal_clicked = true;
                 }
             });
+        });
+        if minimal_clicked {
+            self.rvc_chunk_ms = Some(100);
+            if let Some(index) = self.presets.iter().position(|p| p.name == "Natural") {
+                self.params = self.presets[index].to_dsp();
+                self.selected_preset = Some(index);
+            } else {
+                self.params = DspParams::default();
+                self.selected_preset = None;
+            }
+            self.shared.params.store(&self.params);
+            self.mark_dirty();
+            self.rvc_notice = Some(
+                "Modo latência mínima ativado: bloco de 100 ms (turbo, sem contexto) e efeitos neutros."
+                    .to_string(),
+            );
+            if self.engine.is_some() {
+                self.restart_engine_if_running();
+            }
+        }
+        if estimate_dsp_latency_ms(48_000.0, &self.params) > 0.5 {
+            ui_kit::hint_text(
+                ui,
+                "Dica: os efeitos de pitch/formants adicionam latência; use o botão acima ou o preset Natural para o mínimo.",
+            );
+        }
 
-            if let Some(engine) = &self.engine {
-                match engine.neural_stats() {
-                    Some(stats) if stats.is_fallback() => {
-                        ui.colored_label(
-                            egui::Color32::from_rgb(200, 140, 30),
-                            format!(
-                                "A voz IA caiu para os efeitos: {}",
-                                stats.fallback_reason().unwrap_or("indisponível")
-                            ),
+        // Status do motor (voz IA ativa / fallback / indisponível).
+        if let Some(engine) = &self.engine {
+            match engine.neural_stats() {
+                Some(stats) if stats.is_fallback() => {
+                    ui.add_space(10.0);
+                    let reason = stats.fallback_reason().unwrap_or("indisponível").to_string();
+                    let error = stats.error();
+                    ui_kit::warn_panel().show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(
+                            egui::RichText::new(format!("A voz IA caiu para os efeitos: {reason}"))
+                                .font(ui_kit::semibold(12.5))
+                                .color(egui::Color32::from_rgb(240, 190, 96)),
                         );
-                        if let Some(error) = stats.error() {
-                            ui.small(format!("Detalhe técnico: {error}"));
+                        if let Some(error) = error {
+                            ui_kit::hint_text(ui, &format!("Detalhe técnico: {error}"));
                         }
-                    }
-                    Some(stats) => {
-                        ui.colored_label(
-                            egui::Color32::from_rgb(46, 160, 88),
-                            format!(
-                                "✓ Voz IA ativa ({})",
-                                engine.info.neural_backend.as_deref().unwrap_or("GPU/CPU")
+                    });
+                }
+                Some(stats) => {
+                    ui.add_space(10.0);
+                    let backend = engine
+                        .info
+                        .neural_backend
+                        .clone()
+                        .unwrap_or_else(|| "GPU/CPU".to_string());
+                    let frames = stats.frames_processed();
+                    let avg = stats.avg_inference_ms().unwrap_or(0.0);
+                    let underruns = stats.underrun_samples();
+                    ui_kit::accent_panel().show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui_kit::check_line(
+                            ui,
+                            &format!("Voz IA ativa ({backend})"),
+                            ui_kit::ACCENT_TEXT,
+                        );
+                        ui.add_space(2.0);
+                        ui_kit::hint_text(
+                            ui,
+                            &format!(
+                                "Blocos convertidos: {frames} · inferência média: {avg:.0} ms/bloco · falhas de áudio: {underruns} amostras"
                             ),
                         );
-                        ui.small(format!(
-                            "Blocos convertidos: {} · inferência média: {:.0} ms/bloco · falhas de áudio: {} amostras",
-                            stats.frames_processed(),
-                            stats.avg_inference_ms().unwrap_or(0.0),
-                            stats.underrun_samples()
-                        ));
-                    }
-                    None => {
-                        if let Some(warning) = &engine.info.neural_warning {
-                            ui.colored_label(
-                                egui::Color32::from_rgb(200, 140, 30),
-                                format!("Voz IA indisponível — usando só efeitos. {warning}"),
+                    });
+                }
+                None => {
+                    if let Some(warning) = &engine.info.neural_warning {
+                        ui.add_space(10.0);
+                        let warning = warning.clone();
+                        ui_kit::warn_panel().show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "Voz IA indisponível — usando só efeitos. {warning}"
+                                ))
+                                .font(ui_kit::semibold(12.5))
+                                .color(egui::Color32::from_rgb(240, 190, 96)),
                             );
-                        }
+                        });
                     }
                 }
             }
-            ui.collapsing("Detalhes técnicos do modelo", |ui| {
-                ui.small(format!(
+        }
+
+        egui::CollapsingHeader::new(
+            egui::RichText::new("Detalhes técnicos do modelo").font(ui_kit::semibold(12.5)),
+        )
+        .show(ui, |ui| {
+            ui_kit::hint_text(
+                ui,
+                &format!(
                     "Saída {} Hz · hop {} · locutor {} · Licença: {} · Consentimento: {}",
                     manifest.sample_rate,
                     manifest.hop_length,
                     manifest.speaker_id,
                     manifest.license,
                     manifest.consent
-                ));
-                ui.small(format!("Pasta: {}", voice.dir.display()));
-            });
-        }
-
+                ),
+            );
+            ui_kit::hint_text(ui, &format!("Pasta: {}", voice.dir.display()));
+        });
         if let Some(notice) = &self.rvc_notice {
-            ui.small(notice);
+            ui.add_space(4.0);
+            ui_kit::hint_text(ui, notice);
         }
     }
 
@@ -1121,11 +1411,8 @@ impl VoiceChangerApp {
 
     fn output_goal(&self) -> OutputGoal {
         match &self.output_selected {
-            None => OutputGoal::Speakers,
-            Some(name) if self.cable_endpoints.playback.as_deref() == Some(name.as_str()) => {
-                OutputGoal::VirtualMic
-            }
-            Some(_) => OutputGoal::Custom,
+            Some(name) if vc_cable::is_vb_cable_playback(name) => OutputGoal::VirtualMic,
+            _ => OutputGoal::Speakers,
         }
     }
 
@@ -1164,7 +1451,6 @@ impl VoiceChangerApp {
                 };
                 self.output_selected = Some(playback);
             }
-            OutputGoal::Custom => return,
         }
         self.monitor = true;
         self.shared.monitor.store(true, Ordering::Relaxed);
@@ -1172,109 +1458,230 @@ impl VoiceChangerApp {
         self.restart_engine_if_running();
     }
 
-    fn ui_header(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.heading(egui::RichText::new("VoiceChanger").size(26.0).strong());
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let running = self.engine.is_some();
-                let (color, text) = if running {
-                    (egui::Color32::from_rgb(46, 160, 88), "● Ligado")
-                } else {
-                    (egui::Color32::GRAY, "● Desligado")
-                };
-                ui.colored_label(color, egui::RichText::new(text).strong());
-            });
-        });
-        ui.label(
-            "Mude sua voz em chamadas, jogos e gravações — tudo local no seu PC, sem conta e sem nuvem.",
-        );
-        if let Some(err) = &self.engine_error {
-            ui.colored_label(
-                egui::Color32::from_rgb(210, 80, 80),
-                format!("Não foi possível usar o áudio: {err}"),
-            );
+    /// Device that "Ouvir no meu fone ou alto-falante" will actually use: the
+    /// explicit non-cable choice, the Windows default when it is not the
+    /// virtual cable, or the first real speaker/headphone when the default is
+    /// CABLE Input. (When the virtual mic is selected, the cable output is
+    /// ignored here so the speaker card still shows its real target.)
+    fn speaker_target(&self) -> String {
+        if let Some(name) = &self.output_selected
+            && !vc_cable::is_vb_cable_playback(name)
+        {
+            return name.clone();
+        }
+        match self.default_output_name.as_deref() {
+            Some(name) if !vc_cable::is_vb_cable_playback(name) => name.to_string(),
+            other => self
+                .output_devices
+                .iter()
+                .find(|name| !vc_cable::is_vb_cable_playback(name))
+                .cloned()
+                .or_else(|| other.map(str::to_string))
+                .unwrap_or_else(|| "dispositivo de som padrão do Windows".to_string()),
         }
     }
 
+    fn ui_header(&mut self, ui: &mut egui::Ui) {
+        egui::Frame::new()
+            .inner_margin(egui::Margin {
+                left: 26,
+                right: 26,
+                top: 12,
+                bottom: 8,
+            })
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    // Logotipo: quadrado verde com barras de áudio.
+                    let (logo, _) =
+                        ui.allocate_exact_size(egui::vec2(44.0, 44.0), egui::Sense::hover());
+                    let p = ui.painter();
+                    p.rect_filled(
+                        logo,
+                        egui::CornerRadius::same(13),
+                        egui::Color32::from_rgb(30, 150, 92),
+                    );
+                    p.rect_filled(
+                        egui::Rect::from_min_size(
+                            logo.min,
+                            egui::vec2(logo.width(), logo.height() * 0.6),
+                        ),
+                        egui::CornerRadius {
+                            nw: 13,
+                            ne: 13,
+                            sw: 5,
+                            se: 5,
+                        },
+                        egui::Color32::from_rgb(54, 196, 120),
+                    );
+                    for (dx, height, alpha) in [
+                        (11.5_f32, 11.0_f32, 235u8),
+                        (18.5, 24.0, 255),
+                        (25.5, 32.0, 255),
+                        (32.5, 18.0, 235),
+                    ] {
+                        let bar = egui::Rect::from_center_size(
+                            egui::pos2(logo.left() + dx, logo.center().y),
+                            egui::vec2(4.6, height),
+                        );
+                        p.rect_filled(
+                            bar,
+                            2.3,
+                            egui::Color32::from_rgba_unmultiplied(255, 255, 255, alpha),
+                        );
+                    }
+                    ui.add_space(5.0);
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        ui.label(
+                            egui::RichText::new("VoiceChanger")
+                                .font(ui_kit::semibold(20.0))
+                                .color(ui_kit::TEXT),
+                        );
+                        ui.label(
+                            egui::RichText::new("Sua voz, do seu jeito — em tempo real no seu PC")
+                                .font(ui_kit::regular(12.5))
+                                .color(ui_kit::TEXT_2),
+                        );
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if self.cable_endpoints.is_installed() {
+                            ui_kit::pill(
+                                ui,
+                                "✓ VB-Cable instalado",
+                                ui_kit::ACCENT_TEXT,
+                                ui_kit::accent_alpha(26),
+                                ui_kit::accent_alpha(80),
+                            );
+                            ui.add_space(3.0);
+                        }
+                        let running = self.engine.is_some();
+                        ui_kit::status_pill(
+                            ui,
+                            if running { "● Ligado" } else { "● Desligado" },
+                            running,
+                        );
+                    });
+                });
+                if let Some(err) = &self.engine_error {
+                    ui.add_space(6.0);
+                    ui.colored_label(
+                        ui_kit::DANGER,
+                        egui::RichText::new(format!("Não foi possível usar o áudio: {err}"))
+                            .font(ui_kit::regular(12.5)),
+                    );
+                }
+            });
+    }
+
     fn ui_step_output(&mut self, ui: &mut egui::Ui) {
-        ui.label(
-            egui::RichText::new("2. Escolha para onde o som vai")
-                .size(17.0)
-                .strong(),
-        );
+        ui_kit::step_header(ui, "2", "Escolha para onde o som vai");
+        ui.add_space(8.0);
+
         let goal = self.output_goal();
         let mut new_goal = goal;
         let has_cable = self.cable_endpoints.is_installed();
-        ui.radio_value(
-            &mut new_goal,
-            OutputGoal::Speakers,
-            egui::RichText::new("Ouvir no meu fone ou alto-falante").size(15.0),
-        );
-        let speaker_target = match &self.output_selected {
-            Some(name) => name.clone(),
-            None => self
-                .default_output_name
-                .clone()
-                .unwrap_or_else(|| "dispositivo de som padrão do Windows".to_string()),
-        };
-        ui.small(format!(
-            "   Vai tocar em: {speaker_target}. Use fones para evitar microfonia."
-        ));
+        let gap = 14.0;
+        let card_w = ((ui.available_width() - gap) / 2.0).floor();
+        // Em janelas estreitas os títulos quebram em duas linhas: dá mais altura.
+        let card_h = if card_w < 340.0 { 172.0 } else { 142.0 };
+        let card_size = egui::vec2(card_w, card_h);
+
+        let speaker_target = self.speaker_target();
+        let text_plain = ui_kit::fmt(ui_kit::regular(12.0), ui_kit::TEXT_2);
+        let text_strong = ui_kit::fmt(ui_kit::semibold(12.0), ui_kit::TEXT_SOFT);
+        let mut left_desc = ui_kit::desc_job(card_w - 32.0);
+        left_desc.append("Vai tocar em: ", 0.0, text_plain.clone());
+        left_desc.append(&speaker_target, 0.0, text_strong.clone());
+        left_desc.append("\nUse fones para evitar microfonia.", 0.0, text_plain.clone());
+
+        let mut mic_desc = ui_kit::desc_job(card_w - 32.0);
         if has_cable {
-            ui.radio_value(
-                &mut new_goal,
-                OutputGoal::VirtualMic,
-                egui::RichText::new("Usar como microfone no Discord, OBS ou jogos").size(15.0),
+            mic_desc.append(
+                "✓ VB-Cable instalado",
+                0.0,
+                ui_kit::fmt(ui_kit::semibold(12.0), ui_kit::ACCENT_TEXT),
             );
-            ui.small(
-                "   O VoiceChanger vira um microfone virtual: no app escolhido, selecione \"CABLE Output (VB-Audio Virtual Cable)\" como microfone.",
-            );
+            mic_desc.append(" · no app de call, escolha ", 0.0, text_plain.clone());
+            mic_desc.append("CABLE Output", 0.0, text_strong.clone());
+            mic_desc.append(".", 0.0, text_plain.clone());
         } else {
-            ui.add_enabled(
-                false,
-                egui::RadioButton::new(
-                    false,
-                    egui::RichText::new("Usar como microfone no Discord, OBS ou jogos").size(15.0),
-                ),
+            mic_desc.append(
+                "Instale o microfone virtual gratuito (VB-Cable) para usar esta opção.",
+                0.0,
+                text_plain.clone(),
             );
-            ui.small("   Para isso, instale o microfone virtual gratuito (VB-Cable) abaixo.");
         }
-        if goal == OutputGoal::Custom {
-            ui.small(format!(
-                "Dispositivo personalizado em uso: {} (altere em \"Avançado\").",
-                self.output_selected.clone().unwrap_or_default()
-            ));
-        }
-        if new_goal != goal && new_goal != OutputGoal::Custom {
+
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            let speaker = ui_kit::output_card(
+                ui,
+                card_size,
+                ui_kit::OutputCard {
+                    icon: ui_kit::CardIcon::Headphones,
+                    title: "Ouvir no meu fone ou alto-falante",
+                    desc: left_desc,
+                    selected: goal == OutputGoal::Speakers,
+                    enabled: true,
+                },
+            );
+            if speaker.clicked() {
+                new_goal = OutputGoal::Speakers;
+            }
+            let mic = ui_kit::output_card(
+                ui,
+                card_size,
+                ui_kit::OutputCard {
+                    icon: ui_kit::CardIcon::Mic,
+                    title: "Usar como microfone no Discord, OBS ou jogos",
+                    desc: mic_desc,
+                    selected: goal == OutputGoal::VirtualMic,
+                    enabled: has_cable,
+                },
+            );
+            if mic.clicked() && has_cable {
+                new_goal = OutputGoal::VirtualMic;
+            }
+        });
+
+        if new_goal != goal {
             self.set_output_goal(new_goal);
         }
 
         if has_cable && goal == OutputGoal::VirtualMic {
-            ui.add_space(2.0);
-            ui.group(|ui| {
-                let capture = self
-                    .cable_endpoints
-                    .capture
-                    .clone()
-                    .unwrap_or_else(|| "CABLE Output (VB-Audio Virtual Cable)".to_string());
-                ui.colored_label(
-                    egui::Color32::from_rgb(46, 160, 88),
-                    egui::RichText::new("✓ Microfone virtual pronto").strong(),
+            ui.add_space(12.0);
+            let capture = self
+                .cable_endpoints
+                .capture
+                .clone()
+                .unwrap_or_else(|| "CABLE Output (VB-Audio Virtual Cable)".to_string());
+            ui_kit::accent_panel().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui_kit::check_line(ui, "Microfone virtual pronto", ui_kit::ACCENT_TEXT);
+                ui.add_space(2.0);
+                ui_kit::hint_text(
+                    ui,
+                    &format!(
+                        "No Discord/OBS/jogo: Configurações de voz → Microfone → \"{capture}\"."
+                    ),
                 );
-                ui.small(format!(
-                    "No Discord/OBS/jogo: Configurações de voz → Microfone → \"{capture}\"."
-                ));
-                ui.small("Desative \"Ajustes de voz\" do Discord para ouvir o efeito puro.");
+                ui_kit::hint_text(
+                    ui,
+                    "Desative \"Ajustes de voz\" do Discord para ouvir o efeito puro.",
+                );
             });
         }
 
         if !has_cable {
-            ui.add_space(4.0);
-            ui.group(|ui| {
+            ui.add_space(12.0);
+            ui_kit::warn_panel().show(ui, |ui| {
+                ui.set_width(ui.available_width());
                 ui.label(
                     egui::RichText::new("Quer usar como microfone? Instale o VB-Cable (grátis)")
-                        .strong(),
+                        .font(ui_kit::semibold(13.0))
+                        .color(egui::Color32::from_rgb(236, 192, 98)),
                 );
+                ui.add_space(4.0);
                 if self.cable_installing {
                     ui.horizontal(|ui| {
                         ui.spinner();
@@ -1282,13 +1689,21 @@ impl VoiceChangerApp {
                             "Abrindo o instalador do VB-Cable... conclua a janela que abrir (aceite o administrador).",
                         );
                     });
-                } else if ui.button("Instalar microfone virtual (VB-Cable)").clicked() {
+                } else if ui
+                    .button(
+                        egui::RichText::new("Instalar microfone virtual (VB-Cable)")
+                            .font(ui_kit::semibold(13.0)),
+                    )
+                    .clicked()
+                {
                     self.start_cable_install();
                 }
-                ui.small(
+                ui_kit::hint_text(
+                    ui,
                     "O instalador oficial da VB-Audio abre em uma janela própria; pode ser preciso reiniciar o PC depois. Depois, escolha a opção de microfone virtual acima.",
                 );
-                ui.small(
+                ui_kit::hint_text(
+                    ui,
                     "VB-CABLE é donationware da VB-Audio — www.vb-cable.com. Considere apoiar o autor:",
                 );
                 ui.horizontal(|ui| {
@@ -1298,80 +1713,89 @@ impl VoiceChangerApp {
             });
         }
         if let Some(msg) = &self.cable_notice {
-            ui.small(msg);
+            ui.add_space(4.0);
+            ui_kit::hint_text(ui, msg);
         }
     }
 
     fn ui_primary_action(&mut self, ui: &mut egui::Ui) {
         let running = self.engine.is_some();
-        let (label, color) = if running {
-            (
-                "Desligar VoiceChanger",
-                egui::Color32::from_rgb(185, 70, 70),
-            )
+        let label = if running {
+            "Desligar VoiceChanger"
         } else {
-            ("Ligar VoiceChanger", egui::Color32::from_rgb(46, 150, 88))
+            "Ligar VoiceChanger"
         };
-        let button = egui::Button::new(
-            egui::RichText::new(label)
-                .size(19.0)
-                .strong()
-                .color(egui::Color32::WHITE),
-        )
-        .fill(color)
-        .min_size(egui::vec2(ui.available_width(), 46.0));
-        if ui.add(button).clicked() {
+        if ui_kit::primary_button(ui, label, running, true).clicked() {
             if running {
                 self.stop_engine();
             } else {
                 self.start_engine();
             }
         }
+        ui.add_space(4.0);
 
-        if let Some(engine) = &self.engine {
-            let input_name = engine.info.input_name.clone();
-            if self.output_goal() == OutputGoal::VirtualMic {
-                let capture = self
-                    .cable_endpoints
-                    .capture
-                    .clone()
-                    .unwrap_or_else(|| "CABLE Output (VB-Audio Virtual Cable)".to_string());
-                ui.small(format!(
-                    "Capturando \"{input_name}\" e enviando para o microfone virtual. Selecione \"{capture}\" como microfone nos apps."
+        // Linha de status amigável abaixo do botão principal.
+        let plain = ui_kit::fmt(ui_kit::regular(12.0), ui_kit::TEXT_2);
+        let sep = ui_kit::fmt(ui_kit::regular(12.0), egui::Color32::from_rgb(79, 91, 103));
+        let strong = ui_kit::fmt(ui_kit::semibold(12.0), ui_kit::ACCENT_TEXT);
+        let mut items: Vec<(String, egui::text::TextFormat)> = Vec::new();
+        if running {
+            if let Some(engine) = &self.engine {
+                items.push((
+                    format!("Capturando \"{}\"", engine.info.input_name),
+                    plain.clone(),
                 ));
-            } else {
-                let output_name = engine.info.output_name.clone();
-                ui.small(format!(
-                    "Capturando \"{input_name}\" e tocando em \"{output_name}\"."
-                ));
-            }
-            if self.rvc_tab && self.rvc_selected.is_some() {
-                match engine.neural_stats() {
-                    Some(stats) if stats.is_fallback() => {
-                        ui.colored_label(
-                            egui::Color32::from_rgb(200, 140, 30),
-                            format!(
-                                "A voz IA caiu para os efeitos: {}",
-                                stats.fallback_reason().unwrap_or("indisponível")
-                            ),
-                        );
-                    }
-                    Some(_) => {
-                        ui.colored_label(egui::Color32::from_rgb(46, 160, 88), "Voz IA ativa.");
-                    }
-                    None => {
-                        if let Some(warning) = &engine.info.neural_warning {
-                            ui.colored_label(
-                                egui::Color32::from_rgb(200, 140, 30),
-                                format!("Voz IA indisponível — usando só efeitos. {warning}"),
-                            );
-                        }
-                    }
+                if self.output_goal() == OutputGoal::VirtualMic {
+                    items.push(("enviando para o microfone virtual".to_string(), plain.clone()));
+                } else {
+                    items.push((
+                        format!("tocando em \"{}\"", engine.info.output_name),
+                        plain.clone(),
+                    ));
                 }
             }
+        } else if self.rvc_tab && self.rvc_selected.is_some() {
+            // Estimativa coerente com o bloco escolhido (bloco + folga + lookahead
+            // + inferência típica + buffers/callbacks do dispositivo).
+            let chunk_ms = self.rvc_chunk_ms.unwrap_or(vc_rvc::DEFAULT_CHUNK_MS);
+            let plan = vc_rvc::stream_plan(chunk_ms, 48_000);
+            let inference = if plan.context_samples > 0 { 95.0 } else { 50.0 };
+            let secs = (chunk_ms as f32
+                + vc_rvc::PREFILL_CUSHION_MS as f32
+                + plan.lookahead_ms(48_000)
+                + inference
+                + 47.0)
+                / 1000.0;
+            items.push(("Tudo pronto".to_string(), plain.clone()));
+            items.push(("DirectML (GPU)".to_string(), plain.clone()));
+            items.push((
+                format!("latência estimada ~{secs:.2} s").replace('.', ","),
+                strong.clone(),
+            ));
+            items.push(("a IA leva ~5 s para carregar".to_string(), plain.clone()));
+        } else {
+            let dsp_ms = estimate_dsp_latency_ms(48_000.0, &self.params);
+            items.push(("Tudo pronto".to_string(), plain.clone()));
+            items.push(("efeitos de voz (DSP)".to_string(), plain.clone()));
+            items.push((format!("latência ~{dsp_ms:.0} ms"), plain.clone()));
         }
+        let mut job = ui_kit::desc_job(ui.available_width());
+        job.halign = egui::Align::Center;
+        for (index, (text, format)) in items.into_iter().enumerate() {
+            if index > 0 {
+                job.append("  ·  ", 0.0, sep.clone());
+            }
+            job.append(&text, 0.0, format);
+        }
+        ui.add(egui::Label::new(job).selectable(false));
+
         if let Some(notice) = &self.notice {
-            ui.small(notice);
+            ui.add_space(8.0);
+            let notice = notice.clone();
+            ui_kit::warn_panel().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui_kit::hint_text(ui, &notice);
+            });
         }
     }
 
@@ -1474,56 +1898,98 @@ impl VoiceChangerApp {
         );
     }
 
-    fn ui_advanced(&mut self, ui: &mut egui::Ui) {
-        ui.collapsing("Avançado e diagnóstico", |ui| {
-            ui.label(egui::RichText::new("Dispositivo de saída do app").strong());
-            ui.horizontal(|ui| {
-                ui.label("Saída:");
-                let mut new_selection = self.output_selected.clone();
-                let devices = self.output_devices.clone();
-                let selected_text = new_selection
-                    .clone()
-                    .unwrap_or_else(|| "Padrão do sistema".to_string());
-                egui::ComboBox::from_id_salt("output_device_combo")
-                    .selected_text(selected_text)
-                    .width(360.0)
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut new_selection, None, "Padrão do sistema");
-                        for name in &devices {
-                            ui.selectable_value(&mut new_selection, Some(name.clone()), name);
-                        }
-                    });
-                if ui.button("Atualizar lista").clicked() {
-                    self.refresh_devices();
-                }
-                if new_selection != self.output_selected {
-                    self.output_selected = new_selection;
-                    self.on_output_changed();
+    fn ui_footer(&mut self, ui: &mut egui::Ui) {
+        egui::Frame::new()
+            .inner_margin(egui::Margin {
+                left: 26,
+                right: 26,
+                top: 10,
+                bottom: 12,
+            })
+            .show(ui, |ui| {
+                let (line, _) =
+                    ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
+                ui.painter().rect_filled(line, 0.0, ui_kit::LINE);
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if ui_kit::advanced_toggle(ui, self.advanced_open).clicked() {
+                        self.advanced_open = !self.advanced_open;
+                    }
+                    let shortcuts = ui_kit::shortcuts_job();
+                    let sc_w = ui.painter().layout_job(shortcuts.clone()).size().x;
+                    if ui.available_width() >= sc_w + 8.0 {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.add(egui::Label::new(shortcuts).selectable(false));
+                        });
+                    }
+                });
+                if self.advanced_open {
+                    ui.add_space(12.0);
+                    ui_kit::card_frame()
+                        .inner_margin(egui::Margin::same(16))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            self.ui_advanced_contents(ui);
+                        });
                 }
             });
-            if let Some(selected) = &self.output_selected
-                && !self.output_devices.contains(selected)
-            {
-                ui.colored_label(
-                    egui::Color32::from_rgb(200, 140, 30),
-                    format!(
-                        "\"{selected}\" não está disponível agora; o motor usa a saída padrão enquanto isso."
-                    ),
-                );
+    }
+
+    fn ui_advanced_contents(&mut self, ui: &mut egui::Ui) {
+        ui.label(
+            egui::RichText::new("Dispositivo de saída do app")
+                .font(ui_kit::semibold(13.0))
+                .color(ui_kit::TEXT),
+        );
+        ui.horizontal(|ui| {
+            ui.label("Saída:");
+            let mut new_selection = self.output_selected.clone();
+            let devices = self.output_devices.clone();
+            let selected_text = new_selection
+                .clone()
+                .unwrap_or_else(|| "Padrão do sistema".to_string());
+            egui::ComboBox::from_id_salt("output_device_combo")
+                .selected_text(selected_text)
+                .width(360.0)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut new_selection, None, "Padrão do sistema");
+                    for name in &devices {
+                        ui.selectable_value(&mut new_selection, Some(name.clone()), name);
+                    }
+                });
+            if ui.button("Atualizar lista").clicked() {
+                self.refresh_devices();
             }
-            let monitor_changed = ui
-                .checkbox(
-                    &mut self.monitor,
-                    "Ativar saída de áudio (enviar o som processado para o dispositivo de saída)",
-                )
-                .changed();
-            if monitor_changed {
-                self.shared.monitor.store(self.monitor, Ordering::Relaxed);
-                self.mark_dirty();
+            if new_selection != self.output_selected {
+                self.output_selected = new_selection;
+                self.on_output_changed();
             }
-            if let Some(engine) = &self.engine {
-                let i = &engine.info;
-                ui.small(format!(
+        });
+        if let Some(selected) = &self.output_selected
+            && !self.output_devices.contains(selected)
+        {
+            ui.colored_label(
+                egui::Color32::from_rgb(200, 140, 30),
+                format!(
+                    "\"{selected}\" não está disponível agora; o motor usa a saída padrão enquanto isso."
+                ),
+            );
+        }
+        let monitor_changed = ui
+            .checkbox(
+                &mut self.monitor,
+                "Ativar saída de áudio (enviar o som processado para o dispositivo de saída)",
+            )
+            .changed();
+        if monitor_changed {
+            self.shared.monitor.store(self.monitor, Ordering::Relaxed);
+            self.mark_dirty();
+        }
+        if let Some(engine) = &self.engine {
+            let i = &engine.info;
+            ui_kit::hint_text(
+                ui,
+                &format!(
                     "Captura: {} ({} Hz, {} ch, {}) | Saída: {} ({} Hz, {} ch, {})",
                     i.input_name,
                     i.input_rate,
@@ -1533,26 +1999,33 @@ impl VoiceChangerApp {
                     i.output_rate,
                     i.output_channels,
                     i.output_format
-                ));
-            }
-            if let Some(err) = &self.engine_error {
-                ui.colored_label(
-                    egui::Color32::from_rgb(210, 80, 80),
-                    format!("Motor: {err}"),
-                );
-            }
-            ui.separator();
-            ui.label(egui::RichText::new("Medições").strong());
-            self.ui_meters(ui);
-            ui.separator();
-            self.ui_neural(ui);
-            ui.separator();
-            ui.small(format!(
+                ),
+            );
+        }
+        if let Some(err) = &self.engine_error {
+            ui.colored_label(
+                egui::Color32::from_rgb(210, 80, 80),
+                format!("Motor: {err}"),
+            );
+        }
+        ui_kit::divider(ui);
+        ui.label(
+            egui::RichText::new("Medições")
+                .font(ui_kit::semibold(13.0))
+                .color(ui_kit::TEXT),
+        );
+        self.ui_meters(ui);
+        ui_kit::divider(ui);
+        self.ui_neural(ui);
+        ui_kit::divider(ui);
+        ui_kit::hint_text(
+            ui,
+            &format!(
                 "Atalhos globais: Ctrl+Alt+1…8 = presets, Ctrl+Alt+M = ativar/desativar saída ({} registrados).",
                 self.hotkeys_registered
-            ));
-            ui.small(format!("Seus dados ficam em {}.", self.data_dir.display()));
-        });
+            ),
+        );
+        ui_kit::hint_text(ui, &format!("Seus dados ficam em {}.", self.data_dir.display()));
     }
 
     fn ui_controls(&mut self, ui: &mut egui::Ui) {
@@ -1702,27 +2175,31 @@ impl eframe::App for VoiceChangerApp {
             self.persist_settings();
         }
 
-        egui::CentralPanel::default().show(ui, |ui| {
-            egui::ScrollArea::vertical()
-                .auto_shrink([false; 2])
-                .show(ui, |ui| {
-                    self.ui_header(ui);
-                    ui.add_space(8.0);
-                    ui.group(|ui| {
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(ui_kit::BG))
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false; 2])
+                    .show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        self.ui_step_voice(ui);
+                        self.ui_header(ui);
+                        egui::Frame::new()
+                            .inner_margin(egui::Margin {
+                                left: 26,
+                                right: 26,
+                                top: 2,
+                                bottom: 0,
+                            })
+                            .show(ui, |ui| {
+                                self.ui_step_voice(ui);
+                                ui.add_space(12.0);
+                                self.ui_step_output(ui);
+                                ui.add_space(12.0);
+                                self.ui_primary_action(ui);
+                            });
+                        self.ui_footer(ui);
                     });
-                    ui.add_space(8.0);
-                    ui.group(|ui| {
-                        ui.set_width(ui.available_width());
-                        self.ui_step_output(ui);
-                    });
-                    ui.add_space(12.0);
-                    self.ui_primary_action(ui);
-                    ui.add_space(10.0);
-                    self.ui_advanced(ui);
-                });
-        });
+            });
     }
 
     fn on_exit(&mut self) {

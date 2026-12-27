@@ -91,12 +91,14 @@ gerador ONNX: phone, phone_lengths, pitch, pitchf, ds, rnd → audio [1,1,2F*hop
 
 ### App desktop (egui/eframe) e demais recursos
 
-- **Tela inicial amigável (fluxo em 2 passos)**:
-  1. **"Escolha como sua voz vai soar"** — abas **Efeitos de voz (rápido)** (presets em botões; ajustes avançados de DSP e "Meus presets" recolhidos) e **Voz real (IA)** (download dos modelos básicos com progresso, seletor de voz, "Ajustes da voz (IA)" com transpose/bloco/"Latência mínima" e detalhes técnicos recolhidos).
-  2. **"Escolha para onde o som vai"** — **"Ouvir no meu fone ou alto-falante"** ou **"Usar como microfone no Discord, OBS ou jogos"** (com instalação guiada do VB-Cable em um clique e a instrução do `CABLE Output`).
-  - **Botão grande "Ligar VoiceChanger" / "Desligar"**, que sempre ativa a saída ao ligar, e status em linguagem simples ("Voz IA ativa", "A voz IA caiu para os efeitos: …").
-  - **"Avançado e diagnóstico"** (recolhido): escolha manual de dispositivo de saída, checkbox de saída, dispositivos/taxas em uso, medidores (callbacks, DSP, neural/RVC, timestamps, total estimado com inferência, pico, xruns), modelo neural de teste (demo) e atalhos/pasta de dados.
-- **VB-Cable**: detecção de `CABLE Input`/`CABLE Output`, instalação guiada pelo instalador oficial da VB-Audio (pacote oficial embutido AS IS), instruções de onboarding e atribuição (www.vb-cable.com, donationware, link para doar).
+- **Tela inicial amigável (fluxo em 2 passos, redesenho 2026-12)** — janela 820×944, tema escuro (Segoe UI/Segoe UI Semibold do Windows), cartões arredondados, tudo desenhado com `egui::Painter` em `vc-app/src/ui_kit.rs` (sem imagens externas):
+  - **Cabeçalho**: logotipo com barras de áudio, nome + tagline, pílulas **"● Desligado/Ligado"** e **"✓ VB-Cable instalado"**.
+  - **Passo 1 "Escolha como sua voz vai soar"**: abas segmentadas com selo (`Efeitos de voz · rápido` | `Voz real (IA) · ~0,6 s`, aba ativa com sublinhado verde). Em Efeitos: presets em chips, ajustes avançados e "Meus presets" recolhidos. Em Voz real (IA): cartão do seletor de voz (avatar com inicial, nome + selo `IA`, metadados `RVC v2 · 40 kHz · licença … · consentimento declarado`; clique abre a lista de vozes + "Abrir pasta"/"Atualizar" inline), **Tom (transpose)** com slider e pill de valor, **Bloco de processamento** (campo que abre os blocos inline, `300 ms (recomendado)`), dica de contexto + SOLA ao lado do botão **"⚡ Latência mínima"**, faixa de status da IA (verde "✓ Voz IA ativa (DirectML (GPU))" com blocos/inferência/falhas, ou âmbar de fallback) e "Detalhes técnicos do modelo" recolhido.
+  - **Passo 2 "Escolha para onde o som vai"**: dois cartões-rádio com ícones (fone/microfone) — **"Ouvir no meu fone ou alto-falante"** (mostra o destino real: escolha explícita, padrão do Windows ou o primeiro alto-falante de verdade quando o padrão é o `CABLE Input`; nunca o cabo virtual) e **"Usar como microfone no Discord, OBS ou jogos"** (mostra "✓ VB-Cable instalado" ou o aviso para instalar). Selecionar microfone virtual exibe a faixa verde "Microfone virtual pronto" com o passo a passo do `CABLE Output`.
+  - **Botão principal** em gradiente verde (ou vermelho "Desligar VoiceChanger" quando ligado) com ícone de power, e linha de status embaixo: "Tudo pronto · DirectML (GPU) · latência estimada ~0,56 s · a IA leva ~5 s para carregar" (a estimativa acompanha o bloco escolhido; em Efeitos mostra a latência do DSP) ou, ligado, "Capturando … tocando em …".
+  - **Rodapé**: **"▸ Avançado e diagnóstico — dispositivos, latência, testes"** que expande um cartão com dispositivo de saída, checkbox de saída, medições (`ui_meters`), modelo neural de teste, atalhos e pasta de dados; atalhos em destaque no canto direito. Layout responsivo (mínimo 660×720; cartões e textos se ajustam).
+  - Navegação por teclado/click testada nos estados: IA ocioso, menu de vozes aberto, menu de blocos aberto, aba Efeitos, microfone virtual selecionado, avançado expandido e **rodando com RVC** (status verde, cada bloco de 300 ms convertido, CTA "Desligar").
+- **VB-Cable**: detecção de `CABLE Input`/`CABLE Output` e também dos endpoints multi-canal `CABLE In 16ch`/`CABLE Out 16ch` (o par canônico tem preferência; o `16ch` é reconhecido como cabo virtual e nunca vira "alto-falante real"), instalação guiada pelo instalador oficial da VB-Audio (pacote oficial embutido AS IS), instruções de onboarding e atribuição (www.vb-cable.com, donationware, link para doar).
 - **Presets**: 9 embutidos + salvar ajuste atual com nome, sobrescrever, excluir, restaurar padrões.
 - **Persistência** em `%APPDATA%\VoiceChanger\` (ou em `VOICECHANGER_DATA_DIR` se definido): `presets.json`, `settings.json` (preset, parâmetros, monitor, saída, modelo neural, voz RVC, transpose), `models/`.
 - **Hotkeys globais**: `Ctrl+Alt+1…8` = presets; `Ctrl+Alt+M` = ativar/desativar saída.
@@ -108,11 +110,11 @@ crates/
   vc-dsp/      DSP puro (gate, formant STFT, pitch, EQ, drive/robot, reverb) — 22 testes
   vc-presets/  schema JSON, presets embutidos, persistência — 8 testes
   vc-audio/    cpal (captura/saída), dispositivos, ring buffers, latência, estágio neural/RVC — 4 testes
-  vc-cable/    VB-Cable: detecção, pacote oficial embutido, extração e setup elevado — 4 testes
+  vc-cable/    VB-Cable: detecção (inclui CABLE In/Out 16ch), pacote oficial embutido, extração e setup elevado — 5 testes
   vc-ort/      ONNX Runtime (ort 2.0): sessões DirectML/CPU e wrapper multi-entrada/saída
   vc-neural/   ONNX em streaming, worker, fallback, demo embutido — 11 testes
   vc-rvc/      RVC ONNX: ContentVec, RMVPE (mel + decode), gerador, streaming com contexto + SOLA + overlap-add, downloader — 22 testes (1 de rede ignorado)
-  vc-app/      binário egui/eframe
+  vc-app/      binário egui/eframe (main.rs + ui_kit.rs: tema, fontes e widgets desenhados)
 tools/gen_demo_model.py   gerador do modelo demo neural (Python + onnx + numpy)
 vendor/vb-cable/          pacote oficial VBCABLE_Driver_Pack46.zip (AS IS) + README de licença
 installer/                VoiceChanger.iss, INFO-BEFORE.txt e build-installer.ps1 (Inno Setup 6)
@@ -128,7 +130,7 @@ Requer Rust estável (testado com 1.100) e toolchain MSVC no Windows.
 cargo run -p vc-app --release
 
 # testes (unidades e integração leve; não usa os modelos grandes)
-# total atual: 71 testes passando (o teste de rede é ignorado por padrão; ele foi executado com --ignored e passou)
+# total atual: 72 testes passando (o teste de rede é ignorado por padrão; ele foi executado com --ignored e passou)
 cargo test -p vc-dsp -p vc-presets -p vc-audio -p vc-cable -p vc-neural -p vc-rvc
 
 # teste de rede ignorado por padrão (baixa um arquivo pequeno do Hugging Face e valida SHA-256)
