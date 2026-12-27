@@ -76,7 +76,7 @@ No AI model is embedded in the executable. When you click "Download base models"
 
 - **Scope:** 311 third-party crates reached through normal runtime dependencies for `x86_64-pc-windows-msvc` (`cargo tree -p vc-app --target x86_64-pc-windows-msvc -e normal`), plus the internal workspace crates (`vc-*`, this project's MIT license).
 - **Licenses:** as declared in each crate's `Cargo.toml` `license` field for the `Cargo.lock` versions (0.6.0-beta.1), listed below. Where `OR` or `/` appears, the crate is offered under any of the listed licenses; where `AND` appears, all apply. **216 of the 311 crates** use the MIT/Apache-2.0 dual choice. The rest include MIT, Apache-2.0 (11 crates, e.g. `cpal`, `winit`, `accesskit_winit`), ISC, BSD-2/3-Clause, Zlib, Unicode-3.0 (`icu_*`, `zerovec` etc.), Unlicense (e.g. `byteorder`, `memchr`), BSL-1.0 (`clipboard-win`, `error-code`), CDLA-Permissive-2.0 (`webpki-roots`) and bzip2-1.0.6 (`libbz2-rs-sys`). One crate offers the choice `Apache-2.0 OR GPL-2.0-only` (`self_cell`), for which Apache-2.0 applies. No copyleft obligation applies to the executable.
-- **Full texts:** each crate is published on https://crates.io with its own `LICENSE` file; the sources are in the Cargo cache (`%USERPROFILE%\.cargo\registry\src\`). The standard license texts are reproduced in [§7](#7-license-texts-and-copyright-notices); the per-crate license texts and copyright notices (562 third-party crates from `Cargo.lock`, including build, proc-macro and dev dependencies) are in [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md), generated with `cargo about`.
+- **Full texts:** each crate is published on https://crates.io with its own `LICENSE` file; the sources are in the Cargo cache (`%USERPROFILE%\.cargo\registry\src\`). The standard license texts are reproduced in [§7](#7-license-texts-and-copyright-notices); the per-crate license texts and copyright notices (565 third-party crates from `Cargo.lock`, including build, proc-macro and dev dependencies) are in [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md), generated with `cargo about`.
 
 ### 5.1 Main direct dependencies
 
@@ -1114,7 +1114,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 ## 8. Per-crate license texts and copyright notices
 
-[`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md) is generated with `cargo about` (`cargo about generate --offline about.hbs -o THIRD_PARTY_LICENSES.md`, configuration in `about.toml`) and lists every crate in the workspace's dependency graph — 562 third-party crates (runtime, build, proc-macro and dev dependencies) plus the 8 `vc-*` project crates — with the full text of each license and the copyright line(s) found in the crate's license files. For crates that do not ship a license file (they declare the license only in `Cargo.toml`), the standard SPDX text from [§7](#7-license-texts-and-copyright-notices) applies.
+[`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md) is generated with `cargo about` (`cargo about generate --offline about.hbs -o THIRD_PARTY_LICENSES.md`, configuration in `about.toml`) and lists every crate in the workspace's dependency graph — 565 third-party crates (runtime, build, proc-macro and dev dependencies) plus the 8 `vc-*` project crates — with the full text of each license and the copyright line(s) found in the crate's license files. For crates that do not ship a license file (they declare the license only in `Cargo.toml`), the standard SPDX text from [§7](#7-license-texts-and-copyright-notices) applies.
 
 ## 9. Maintenance
 

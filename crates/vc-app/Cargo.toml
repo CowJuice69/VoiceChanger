@@ -8,6 +8,12 @@ license.workspace = true
 name = "voicechanger"
 path = "src/main.rs"
 
+[build-dependencies]
+png = "0.18"
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
+
 [dependencies]
 eframe.workspace = true
 global-hotkey.workspace = true

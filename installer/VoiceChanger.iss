@@ -26,6 +26,7 @@ OutputBaseFilename=VoiceChanger-Setup-{#MyAppVersion}
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+SetupIconFile=..\crates\vc-app\assets\icon.ico
 InfoBeforeFile=INFO-BEFORE.txt
 UninstallDisplayIcon={app}\{#MyAppExeName}
 
