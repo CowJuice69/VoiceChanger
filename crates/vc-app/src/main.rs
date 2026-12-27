@@ -138,6 +138,13 @@ enum HotkeyAction {
 struct VoiceChangerApp {
     shared: Arc<SharedAudio>,
     engine: Option<AudioEngine>,
+    /// Pending background engine start (RVC model loading takes several
+    /// seconds; it must never block the UI thread).
+    engine_start_rx: Option<Receiver<(u64, Result<AudioEngine, String>)>>,
+    /// Monotonic id of the latest start request; older results are discarded.
+    engine_request: u64,
+    /// Whether the pending engine start is loading the AI voice.
+    engine_starting_ai: bool,
     engine_error: Option<String>,
     presets: Vec<Preset>,
     selected_preset: Option<usize>,
@@ -172,6 +179,8 @@ struct VoiceChangerApp {
     /// UI language (English by default; Brazilian Portuguese optional).
     lang: Lang,
     base_ready: bool,
+    /// Background SHA-256 check of the base models (off the UI thread).
+    base_check_rx: Option<Receiver<bool>>,
     base_downloading: bool,
     base_download_rx: Option<Receiver<Result<(), String>>>,
     base_download_progress: Arc<Mutex<(String, u64, u64)>>,
@@ -224,8 +233,20 @@ impl VoiceChangerApp {
         }
 
         // RVC voice packs (`models/rvc/<id>/rvc.json`) and the shared base
-        // models (`models/_base/`).
-        let base_ready = vc_rvc::base_models_ready(&models_root.join(vc_rvc::BASE_DIR));
+        // models (`models/_base/`). Verifying the SHA-256 of ~740 MB of base
+        // models takes a noticeable time on slower disks, so it runs on a
+        // background thread and the UI updates when it finishes.
+        let (base_tx, base_check_rx) = mpsc::channel();
+        let base_dir = models_root.join(vc_rvc::BASE_DIR);
+        let base_check_rx = match std::thread::Builder::new()
+            .name("vc-base-check".to_string())
+            .spawn(move || {
+                let _ = base_tx.send(vc_rvc::base_models_ready(&base_dir));
+            }) {
+            Ok(_) => Some(base_check_rx),
+            Err(_) => None,
+        };
+        let base_ready = false;
         let rvc_models = vc_rvc::discover_rvc_models(&models_root);
         let rvc_transpose = settings.rvc_transpose.clamp(-12.0, 12.0);
         let rvc_chunk_ms = settings
@@ -289,6 +310,9 @@ impl VoiceChangerApp {
         let mut app = Self {
             shared,
             engine: None,
+            engine_start_rx: None,
+            engine_request: 0,
+            engine_starting_ai: false,
             engine_error: None,
             presets,
             selected_preset,
@@ -318,6 +342,7 @@ impl VoiceChangerApp {
             advanced_open: false,
             lang,
             base_ready,
+            base_check_rx,
             base_downloading: false,
             base_download_rx: None,
             base_download_progress: Arc::new(Mutex::new((String::new(), 0, 0))),
@@ -605,51 +630,124 @@ impl VoiceChangerApp {
                 .map(|model| model.dir.clone());
             (neural_model, None)
         };
+        let starting_ai = rvc.is_some();
         let options = EngineOptions {
             output_device: self.output_selected.clone(),
             neural_model,
             rvc,
         };
-        match AudioEngine::start_with(self.shared.clone(), options) {
-            Ok(engine) => {
-                self.neural_notice = engine.info.neural_warning.clone();
-                if let Some(requested) = &self.output_selected
-                    && engine.info.output_name != *requested
-                {
-                    let output_name = engine.info.output_name.clone();
-                    self.notice = Some(if l.is_pt() {
-                        format!(
-                            "Dispositivo de saída \"{requested}\" não encontrado; usando \"{output_name}\"."
-                        )
-                    } else {
-                        format!(
-                            "Output device \"{requested}\" not found; using \"{output_name}\"."
-                        )
-                    });
-                }
-                self.engine = Some(engine);
+
+        // Loading the RVC models + DirectML warm-up takes several seconds, so
+        // the engine is built on a background thread: the UI keeps rendering
+        // and polls for the result in `poll_engine_start`.
+        self.engine = None;
+        self.engine_request = self.engine_request.wrapping_add(1);
+        let request = self.engine_request;
+        let (tx, rx) = mpsc::channel();
+        let shared = self.shared.clone();
+        match std::thread::Builder::new()
+            .name("vc-engine-start".to_string())
+            .spawn(move || {
+                let result =
+                    AudioEngine::start_with(shared, options).map_err(|err| err.to_string());
+                let _ = tx.send((request, result));
+            }) {
+            Ok(_) => {
+                self.engine_start_rx = Some(rx);
+                self.engine_starting_ai = starting_ai;
                 self.engine_error = None;
-                self.shared.params.store(&self.params);
-                // Friendly flow: "Ligar" always enables audio output so the
-                // user hears something (or feeds the virtual mic) right away.
-                // The advanced panel can still mute it while running.
-                self.monitor = true;
-                self.shared.monitor.store(true, Ordering::Relaxed);
             }
             Err(err) => {
-                self.engine = None;
-                self.engine_error = Some(err.to_string());
+                self.engine_start_rx = None;
+                self.engine_starting_ai = false;
+                self.engine_error =
+                    Some(format!("could not start the audio engine thread: {err}"));
             }
         }
     }
 
+    /// Polls the background engine start; applies the result when it belongs
+    /// to the latest request and drops stale engines off the UI thread.
+    fn poll_engine_start(&mut self) {
+        let Some(rx) = self.engine_start_rx.take() else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok((request, result)) => {
+                self.engine_starting_ai = false;
+                if request != self.engine_request {
+                    if let Ok(engine) = result {
+                        let _ = std::thread::Builder::new()
+                            .name("vc-engine-drop".to_string())
+                            .spawn(move || drop(engine));
+                    }
+                    return;
+                }
+                let l = self.lang;
+                match result {
+                    Ok(engine) => {
+                        self.neural_notice = engine.info.neural_warning.clone();
+                        if let Some(requested) = &self.output_selected
+                            && engine.info.output_name != *requested
+                        {
+                            let output_name = engine.info.output_name.clone();
+                            self.notice = Some(if l.is_pt() {
+                                format!(
+                                    "Dispositivo de saída \"{requested}\" não encontrado; usando \"{output_name}\"."
+                                )
+                            } else {
+                                format!(
+                                    "Output device \"{requested}\" not found; using \"{output_name}\"."
+                                )
+                            });
+                        }
+                        self.engine = Some(engine);
+                        self.engine_error = None;
+                        self.shared.params.store(&self.params);
+                        // Friendly flow: "Turn On" always enables audio output
+                        // so the user hears something right away; the advanced
+                        // panel can still mute it while running.
+                        self.monitor = true;
+                        self.shared.monitor.store(true, Ordering::Relaxed);
+                    }
+                    Err(err) => {
+                        self.engine = None;
+                        self.engine_error = Some(err);
+                    }
+                }
+            }
+            Err(TryRecvError::Empty) => {
+                self.engine_start_rx = Some(rx);
+            }
+            Err(TryRecvError::Disconnected) => {
+                self.engine_starting_ai = false;
+                self.engine_error = Some(
+                    self.lang
+                        .t(
+                            "the audio engine loader stopped unexpectedly",
+                            "o carregador do motor de áudio parou inesperadamente",
+                        )
+                        .to_string(),
+                );
+            }
+        }
+    }
+
+    /// True while an engine is running or being loaded on a background thread.
+    fn is_engine_active(&self) -> bool {
+        self.engine.is_some() || self.engine_start_rx.is_some()
+    }
+
     fn stop_engine(&mut self) {
+        self.engine_request = self.engine_request.wrapping_add(1);
+        self.engine_start_rx = None;
+        self.engine_starting_ai = false;
         self.engine = None;
         self.shared.reset_stats();
     }
 
     fn restart_engine_if_running(&mut self) {
-        if self.engine.is_some() {
+        if self.is_engine_active() {
             self.engine = None;
             self.start_engine();
         }
@@ -723,20 +821,18 @@ impl VoiceChangerApp {
         match rx.try_recv() {
             Ok(Ok(())) => {
                 self.base_downloading = false;
-                self.base_ready =
-                    vc_rvc::base_models_ready(&self.models_root.join(vc_rvc::BASE_DIR));
+                // The download worker verifies each file (SHA-256 + size) before
+                // returning Ok, so the base models are ready without re-hashing
+                // ~740 MB on the UI thread.
+                self.base_ready = true;
                 let l = self.lang;
-                self.rvc_notice = Some(if l.is_pt() {
-                    if self.base_ready {
-                        "Modelos base baixados e verificados (SHA-256). Se o motor já estava rodando, pare e inicie de novo para usar o RVC.".to_string()
-                    } else {
-                        "Download concluído, mas a verificação dos modelos base falhou.".to_string()
-                    }
-                } else if self.base_ready {
-                    "Base models downloaded and verified (SHA-256). If the engine was already running, stop and start it again to use RVC.".to_string()
-                } else {
-                    "Download finished, but base model verification failed.".to_string()
-                });
+                self.rvc_notice = Some(
+                    l.t(
+                        "Base models downloaded and verified (SHA-256). If the engine was already running, stop and start it again to use RVC.",
+                        "Modelos base baixados e verificados (SHA-256). Se o motor já estava rodando, pare e inicie de novo para usar o RVC.",
+                    )
+                    .to_string(),
+                );
             }
             Ok(Err(err)) => {
                 self.base_downloading = false;
@@ -760,6 +856,18 @@ impl VoiceChangerApp {
                         .to_string(),
                 );
             }
+        }
+    }
+
+    /// Polls the background SHA-256 check of the base models.
+    fn poll_base_check(&mut self) {
+        let Some(rx) = self.base_check_rx.take() else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(ready) => self.base_ready = ready,
+            Err(TryRecvError::Empty) => self.base_check_rx = Some(rx),
+            Err(TryRecvError::Disconnected) => self.base_ready = false,
         }
     }
 
@@ -955,6 +1063,19 @@ impl VoiceChangerApp {
         // Base models (ContentVec + RMVPE) still missing: download panel.
         if !self.base_ready {
             ui.add_space(6.0);
+            if self.base_check_rx.is_some() {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui_kit::hint_text(
+                        ui,
+                        lt!(
+                            l,
+                            "Checking the AI base models (SHA-256)…",
+                            "Verificando os modelos básicos de IA (SHA-256)…"
+                        ),
+                    );
+                });
+            } else {
             ui_kit::warn_panel().show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.label(
@@ -1011,6 +1132,7 @@ impl VoiceChangerApp {
                     ),
                 );
             });
+            }
         }
 
         ui.add_space(2.0);
@@ -1294,7 +1416,13 @@ impl VoiceChangerApp {
         });
         if transpose_changed {
             self.mark_dirty();
-            if self.engine.is_some() {
+            // Live transposition: the RVC worker reads the new value on its next
+            // chunk, so dragging the pitch slider never reloads the models.
+            if let Some(engine) = &self.engine {
+                engine.set_rvc_transpose(self.rvc_transpose);
+            } else if self.engine_start_rx.is_some() && self.engine_starting_ai {
+                // A pending load captured the old value; restart it in the
+                // background (non-blocking).
                 self.restart_engine_if_running();
             }
         }
@@ -1317,7 +1445,7 @@ impl VoiceChangerApp {
                     self.rvc_chunk_ms = Some(ms);
                     self.block_menu_open = false;
                     self.mark_dirty();
-                    if self.engine.is_some() {
+                    if self.is_engine_active() {
                         self.restart_engine_if_running();
                     }
                 }
@@ -1402,7 +1530,7 @@ impl VoiceChangerApp {
                 )
                 .to_string(),
             );
-            if self.engine.is_some() {
+            if self.is_engine_active() {
                 self.restart_engine_if_running();
             }
         }
@@ -1415,6 +1543,27 @@ impl VoiceChangerApp {
                     "Dica: os efeitos de pitch/formants adicionam latência; use o botão acima ou o preset Natural para o mínimo."
                 ),
             );
+        }
+
+        // Loading strip while the background thread loads the models.
+        if self.engine_start_rx.is_some() && self.engine_starting_ai {
+            ui.add_space(10.0);
+            ui_kit::soft_panel().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.add_space(4.0);
+                    ui.label(
+                        egui::RichText::new(lt!(
+                            l,
+                            "Loading the AI voice (models + warm-up)… the window stays responsive.",
+                            "Carregando a voz de IA (modelos + aquecimento)… a janela continua responsiva."
+                        ))
+                        .font(ui_kit::semibold(12.5))
+                        .color(ui_kit::TEXT),
+                    );
+                });
+            });
         }
 
         // Engine status (AI voice active / fallback / unavailable).
@@ -1766,8 +1915,9 @@ impl VoiceChangerApp {
                     self.mark_dirty();
                 }
                 // The driver was just (re)installed; do not keep an old stream
-                // open. A reboot may still be needed for the endpoints.
-                self.engine = None;
+                // open (also cancels a pending start). A reboot may still be
+                // needed for the endpoints.
+                self.stop_engine();
                 let l = self.lang;
                 self.cable_notice = Some(if endpoints.is_installed() {
                     lt!(
@@ -2224,13 +2374,16 @@ impl VoiceChangerApp {
     fn ui_primary_action(&mut self, ui: &mut egui::Ui) {
         let l = self.lang;
         let running = self.engine.is_some();
-        let label = if running {
+        let starting = self.engine_start_rx.is_some();
+        let label = if starting {
+            lt!(l, "Cancel loading", "Cancelar carregamento")
+        } else if running {
             lt!(l, "Turn Off VoiceChanger", "Desligar VoiceChanger")
         } else {
             lt!(l, "Turn On VoiceChanger", "Ligar VoiceChanger")
         };
-        if ui_kit::primary_button(ui, label, running, true).clicked() {
-            if running {
+        if ui_kit::primary_button(ui, label, running || starting, true).clicked() {
+            if running || starting {
                 self.stop_engine();
             } else {
                 self.start_engine();
@@ -2243,7 +2396,22 @@ impl VoiceChangerApp {
         let sep = ui_kit::fmt(ui_kit::regular(12.0), egui::Color32::from_rgb(79, 91, 103));
         let strong = ui_kit::fmt(ui_kit::semibold(12.0), ui_kit::ACCENT_TEXT);
         let mut items: Vec<(String, egui::text::TextFormat)> = Vec::new();
-        if running {
+        if starting {
+            let text = if self.engine_starting_ai {
+                lt!(
+                    l,
+                    "Loading the AI voice (models + warm-up, ~5 s)…",
+                    "Carregando a voz de IA (modelos + aquecimento, ~5 s)…"
+                )
+            } else {
+                lt!(
+                    l,
+                    "Starting the audio engine…",
+                    "Iniciando o motor de áudio…"
+                )
+            };
+            items.push((text.to_string(), strong.clone()));
+        } else if running {
             if let Some(engine) = &self.engine {
                 let input_name = engine.info.input_name.clone();
                 items.push((
@@ -2793,11 +2961,16 @@ impl eframe::App for VoiceChangerApp {
 
         self.process_hotkeys();
         self.poll_cable_install();
+        self.poll_base_check();
         self.poll_base_download();
+        self.poll_engine_start();
 
-        // Avoid enumerating audio devices while streams are open: device
-        // enumeration can briefly disturb some Windows audio drivers.
-        if self.engine.is_none() && self.last_device_refresh.elapsed() >= DEVICE_REFRESH_INTERVAL {
+        // Avoid enumerating audio devices while streams are open (or being
+        // opened): device enumeration can briefly disturb some Windows audio
+        // drivers.
+        if !self.is_engine_active()
+            && self.last_device_refresh.elapsed() >= DEVICE_REFRESH_INTERVAL
+        {
             self.refresh_devices();
         }
         if let Some(err) = self.shared.take_error() {

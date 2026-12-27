@@ -97,7 +97,7 @@ crates/
   vc-cable/    VB-Cable: detection (incl. CABLE In/Out 16ch), bundled official package, extraction and elevated setup — 5 tests
   vc-ort/      ONNX Runtime (ort 2.0): DirectML/CPU sessions and multi-input/output wrapper
   vc-neural/   ONNX streaming, worker, fallback, built-in demo — 11 tests
-  vc-rvc/      RVC ONNX: ContentVec, RMVPE (mel + decode), generator, streaming with context + SOLA + overlap-add, downloader — 22 tests (1 network test ignored)
+  vc-rvc/      RVC ONNX: ContentVec, RMVPE (mel + decode), generator, streaming with context + SOLA + overlap-add, live transpose handle, downloader — 23 tests (1 network test ignored)
   vc-app/      egui/eframe binary (main.rs + ui_kit.rs: theme/fonts/painted widgets + i18n.rs: EN/PT) — 2 tests
 docs/screenshots/  real app screenshots used in this README
 tools/gen_demo_model.py   demo neural model generator (Python + onnx + numpy)
@@ -115,7 +115,7 @@ Requires stable Rust (tested with 1.100) and the MSVC toolchain on Windows.
 cargo run -p vc-app --release
 
 # tests (unit and light integration; does not use the large models)
-# current total: 74 tests passing (the network test is ignored by default; it was run with --ignored and passed)
+# current total: 75 tests passing (the network test is ignored by default; it was run with --ignored and passed)
 cargo test -p vc-dsp -p vc-presets -p vc-audio -p vc-cable -p vc-neural -p vc-rvc -p vc-app
 
 # network test ignored by default (downloads a small file from Hugging Face and validates SHA-256)

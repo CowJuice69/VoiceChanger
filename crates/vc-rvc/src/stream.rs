@@ -51,6 +51,8 @@
 //! adds no latency.
 
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use vc_neural::{NeuralError, NeuralStats, NeuralStream};
 use vc_ort::Backend;
@@ -359,10 +361,14 @@ impl RvcStreamOptions {
 /// stage on top of [`NeuralStream`]. Loading happens synchronously on the
 /// calling thread (the large base models take a few seconds); inference runs on
 /// the worker thread with DirectML/CPU auto-selection.
+///
+/// Returns the stream together with a [`TransposeHandle`] so the caller can
+/// change the pitch transposition live ([`set_transpose`]) without reloading
+/// the models or restarting the audio streams.
 pub fn spawn_rvc_stream(
     options: &RvcStreamOptions,
     engine_rate: u32,
-) -> Result<NeuralStream, RvcError> {
+) -> Result<(NeuralStream, TransposeHandle), RvcError> {
     if engine_rate < 8_000 {
         return Err(RvcError::new(format!(
             "capture rate {engine_rate} Hz is not supported by RVC"
@@ -381,7 +387,10 @@ pub fn spawn_rvc_stream(
     let name = manifest.name.clone();
 
     let plan = stream_plan(options.chunk_ms, engine_rate);
-    let transpose = options.transpose_semitones;
+    // Live-adjustable transposition: the worker reads it once per chunk, so
+    // moving the pitch slider never restarts the engine.
+    let transpose = transpose_handle(options.transpose_semitones);
+    let worker_transpose = Arc::clone(&transpose);
 
     // Warm-up: DirectML compiles kernels/allocates buffers on the first real
     // inference of each session (measured seconds for the first call). Doing
@@ -389,11 +398,12 @@ pub fn spawn_rvc_stream(
     // and uses the same extended window shape as the streaming processor.
     let warmup = vec![0.0_f32; plan.window_samples()];
     pipeline
-        .convert(&warmup, engine_rate, transpose)
+        .convert(&warmup, engine_rate, options.transpose_semitones)
         .map_err(|err| RvcError::new(format!("RVC pipeline warm-up failed: {err}")))?;
 
     let mut processor = StreamProcessor::new(plan);
     let processor = move |frame: &mut [f32], _stats: &NeuralStats| -> Result<(), NeuralError> {
+        let transpose = f32::from_bits(worker_transpose.load(Ordering::Relaxed));
         processor
             .process(frame, |window| {
                 pipeline.convert(window, engine_rate, transpose)
@@ -416,7 +426,37 @@ pub fn spawn_rvc_stream(
     // The overlap lookahead adds latency that is not part of the chunk or the
     // cushion; report it so UI/probe estimates include it.
     stream.set_extra_latency_ms(plan.lookahead_ms(engine_rate));
-    Ok(stream)
+    Ok((stream, transpose))
+}
+
+/// Shared, live-adjustable RVC pitch transposition (`f0_up_key` in semitones),
+/// stored as the bits of an `f32`. The streaming worker reads it once per chunk,
+/// so UI changes apply from the next chunk without reloading the models.
+pub type TransposeHandle = Arc<AtomicU32>;
+
+/// Creates a [`TransposeHandle`] for a starting transposition (clamped to
+/// -24..=24 semitones; non-finite values become 0).
+pub fn transpose_handle(transpose_semitones: f32) -> TransposeHandle {
+    Arc::new(AtomicU32::new(clamp_transpose(transpose_semitones).to_bits()))
+}
+
+/// Updates a [`TransposeHandle`]; the worker picks the new value up on its
+/// next chunk.
+pub fn set_transpose(handle: &TransposeHandle, transpose_semitones: f32) {
+    handle.store(clamp_transpose(transpose_semitones).to_bits(), Ordering::Relaxed);
+}
+
+/// Current transposition stored in a [`TransposeHandle`].
+pub fn transpose(handle: &TransposeHandle) -> f32 {
+    f32::from_bits(handle.load(Ordering::Relaxed))
+}
+
+fn clamp_transpose(transpose_semitones: f32) -> f32 {
+    if transpose_semitones.is_finite() {
+        transpose_semitones.clamp(-24.0, 24.0)
+    } else {
+        0.0
+    }
 }
 
 #[cfg(test)]
@@ -662,6 +702,20 @@ mod tests {
         let mut processor = StreamProcessor::new(plan);
         let mut short = vec![0.0_f32; plan.chunk_samples - 1];
         let _ = processor.process(&mut short, |window| Ok(window.to_vec()));
+    }
+
+    #[test]
+    fn live_transpose_handle_clamps_and_updates() {
+        let handle = transpose_handle(2.5);
+        assert_eq!(transpose(&handle), 2.5);
+        set_transpose(&handle, 50.0);
+        assert_eq!(transpose(&handle), 24.0);
+        set_transpose(&handle, -50.0);
+        assert_eq!(transpose(&handle), -24.0);
+        set_transpose(&handle, f32::NAN);
+        assert_eq!(transpose(&handle), 0.0);
+        set_transpose(&handle, -7.0);
+        assert_eq!(transpose(&handle), -7.0);
     }
 
     #[test]

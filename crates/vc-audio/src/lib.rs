@@ -164,12 +164,22 @@ pub struct AudioEngine {
     _output: cpal::Stream,
     pub info: EngineInfo,
     neural_stats: Option<Arc<NeuralStats>>,
+    rvc_transpose: Option<vc_rvc::TransposeHandle>,
 }
 
 impl AudioEngine {
     /// Runtime counters of the neural stage, when a model is active.
     pub fn neural_stats(&self) -> Option<&Arc<NeuralStats>> {
         self.neural_stats.as_ref()
+    }
+
+    /// Updates the RVC pitch transposition (semitones) live: the worker applies
+    /// it from the next chunk, with no engine restart or model reload. No-op
+    /// when the engine is not running an RVC voice.
+    pub fn set_rvc_transpose(&self, semitones: f32) {
+        if let Some(handle) = &self.rvc_transpose {
+            vc_rvc::set_transpose(handle, semitones);
+        }
     }
 }
 
@@ -312,6 +322,7 @@ impl AudioEngine {
         // here degrades gracefully to the DSP-only path, with a warning the
         // caller can show.
         let mut neural_warning = None;
+        let mut rvc_transpose: Option<vc_rvc::TransposeHandle> = None;
         let neural = if let Some(rvc) = &options.rvc {
             let stream_options = vc_rvc::RvcStreamOptions {
                 model_dir: rvc.model_dir.clone(),
@@ -320,7 +331,10 @@ impl AudioEngine {
                 chunk_ms: rvc.chunk_ms,
             };
             match vc_rvc::spawn_rvc_stream(&stream_options, input_config.sample_rate) {
-                Ok(stream) => Some(stream),
+                Ok((stream, transpose)) => {
+                    rvc_transpose = Some(transpose);
+                    Some(stream)
+                }
                 Err(err) => {
                     neural_warning = Some(format!("RVC voice unavailable: {err}. Using DSP only."));
                     None
@@ -406,6 +420,7 @@ impl AudioEngine {
             _output: output_stream,
             info,
             neural_stats,
+            rvc_transpose,
         })
     }
 }
