@@ -8,6 +8,7 @@
 [![Version](https://img.shields.io/badge/version-0.6.0--beta.1-38d886?style=for-the-badge)](https://github.com/CowJuice69/VoiceChanger/releases)
 [![Windows 10/11](https://img.shields.io/badge/Windows-10%20%7C%2011-2f81f7?style=for-the-badge&logo=windows11&logoColor=white)](#)
 [![No account, no cloud](https://img.shields.io/badge/no%20account%20%C2%B7%20no%20cloud-100%25%20local-2f81f7?style=for-the-badge)](#)
+[![Ko-fi](https://img.shields.io/badge/Ko--fi-buy%20me%20a%20coffee-ff5e5b?style=for-the-badge&logo=kofi&logoColor=white)](https://ko-fi.com/cowjuice69)
 
 <img src="docs/screenshots/home.png" alt="VoiceChanger home screen" width="540">
 
@@ -96,6 +97,10 @@ cargo about generate --offline about.hbs -o THIRD_PARTY_LICENSES.md   # refresh 
 - **Third-party notices:** [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) (components, font licenses, license texts) and [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md) (generated per-crate texts and copyright notices)
 - **Crates:** `vc-dsp` (effects DSP) · `vc-presets` · `vc-audio` (cpal engine, streaming stage) · `vc-cable` (VB-Cable integration) · `vc-ort` (ONNX Runtime/DirectML) · `vc-neural` (streaming worker, fallback) · `vc-rvc` (RVC pipeline + streaming) · `vc-app` (UI, i18n)
 - **Installer script:** `installer/` (Inno Setup 6; not built yet)
+
+## ❤️ Support
+
+VoiceChanger is free, open source and has no paid tier. If it's useful to you, you can buy me a coffee on Ko-fi: **[ko-fi.com/cowjuice69](https://ko-fi.com/cowjuice69)**.
 
 ## 📄 License
 

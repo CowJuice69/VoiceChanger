@@ -28,6 +28,9 @@ use vc_presets::{
 /// Number of presets reachable through global hotkeys (Ctrl+Alt+1..8).
 const HOTKEY_PRESET_SLOTS: usize = 8;
 
+/// Project support page (shown in "Advanced & diagnostics").
+const KO_FI_URL: &str = "https://ko-fi.com/cowjuice69";
+
 /// Preset hotkey codes, in slot order.
 const HOTKEY_CODES: [Code; HOTKEY_PRESET_SLOTS] = [
     Code::Digit1,
@@ -2629,6 +2632,19 @@ impl VoiceChangerApp {
                 "Seus dados ficam em {data_dir}."
             ),
         );
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("♥").color(egui::Color32::from_rgb(240, 110, 110)));
+            ui.hyperlink_to(
+                lt!(
+                    l,
+                    "Support the project on Ko-fi",
+                    "Apoie o projeto no Ko-fi"
+                ),
+                KO_FI_URL,
+            );
+            ui_kit::hint_text(ui, "ko-fi.com/cowjuice69");
+        });
     }
 
     fn ui_controls(&mut self, ui: &mut egui::Ui) {
