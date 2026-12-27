@@ -39,24 +39,24 @@ pub enum CableError {
 impl fmt::Display for CableError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            CableError::Io(err) => write!(f, "erro de arquivo: {err}"),
-            CableError::Zip(err) => write!(f, "pacote do VB-Cable inválido: {err}"),
+            CableError::Io(err) => write!(f, "file error: {err}"),
+            CableError::Zip(err) => write!(f, "invalid VB-Cable package: {err}"),
             CableError::MissingSetup(path) => {
                 write!(
                     f,
-                    "executável de instalação do VB-Cable não encontrado: {path}"
+                    "VB-Cable setup executable not found: {path}"
                 )
             }
             CableError::Unsupported => {
-                f.write_str("a instalação do VB-Cable só é suportada no Windows")
+                f.write_str("VB-Cable installation is only supported on Windows")
             }
             CableError::Cancelled => {
-                f.write_str("instalação cancelada (o pedido de administrador foi recusado)")
+                f.write_str("installation cancelled (the administrator prompt was declined)")
             }
             CableError::Launch { code, message } => {
                 write!(
                     f,
-                    "falha ao abrir o instalador do VB-Cable ({code}): {message}"
+                    "failed to open the VB-Cable installer ({code}): {message}"
                 )
             }
         }

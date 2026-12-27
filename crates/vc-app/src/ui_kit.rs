@@ -7,6 +7,8 @@ use std::sync::Arc;
 
 use eframe::egui::epaint::Shadow;
 use eframe::egui::text::{LayoutJob, TextFormat};
+use crate::i18n::Lang;
+
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Margin, Pos2, Rect,
     Response, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
@@ -897,13 +899,22 @@ pub fn primary_button(ui: &mut Ui, label: &str, running: bool, enabled: bool) ->
 // ----- footer ---------------------------------------------------------------
 
 /// Collapsible "Avançado e diagnóstico" toggle row.
-pub fn advanced_toggle(ui: &mut Ui, open: bool) -> Response {
-    let main_galley = ui
-        .painter()
-        .layout_no_wrap("Avançado e diagnóstico".to_owned(), semibold(12.5), Color32::from_rgb(195, 205, 215));
-    let sub_galley = ui
-        .painter()
-        .layout_no_wrap("  — dispositivos, latência, testes".to_owned(), regular(12.5), MUTED);
+pub fn advanced_toggle(ui: &mut Ui, lang: Lang, open: bool) -> Response {
+    let main_galley = ui.painter().layout_no_wrap(
+        lang.t("Advanced & diagnostics", "Avançado e diagnóstico")
+            .to_owned(),
+        semibold(12.5),
+        Color32::from_rgb(195, 205, 215),
+    );
+    let sub_galley = ui.painter().layout_no_wrap(
+        lang.t(
+            "  — devices, latency, tests",
+            "  — dispositivos, latência, testes",
+        )
+        .to_owned(),
+        regular(12.5),
+        MUTED,
+    );
     let size = vec2(
         14.0 + main_galley.size().x + sub_galley.size().x,
         main_galley.size().y.max(sub_galley.size().y),
@@ -936,7 +947,7 @@ pub fn advanced_toggle(ui: &mut Ui, open: bool) -> Response {
 }
 
 /// Right-aligned global shortcut hint with key caps.
-pub fn shortcuts_job() -> LayoutJob {
+pub fn shortcuts_job(lang: Lang) -> LayoutJob {
     let mut job = LayoutJob::default();
     let kbd = TextFormat {
         font_id: semibold(10.5),
@@ -948,8 +959,56 @@ pub fn shortcuts_job() -> LayoutJob {
     job.append(" Ctrl+Alt+1…8 ", 0.0, kbd.clone());
     job.append(" presets   ", 5.0, plain.clone());
     job.append(" Ctrl+Alt+M ", 0.0, kbd);
-    job.append(" ligar/desligar", 5.0, plain);
+    job.append(
+        lang.t(" toggle on/off", " ligar/desligar"),
+        5.0,
+        plain,
+    );
     job
+}
+
+/// Compact `EN | PT` language toggle. Returns the newly selected language code
+/// (`"en"` or `"pt"`) when the user clicks the inactive segment.
+pub fn lang_toggle(ui: &mut Ui, current: &str) -> Option<&'static str> {
+    let mut clicked = None;
+    egui::Frame::new()
+        .fill(Color32::from_rgb(23, 29, 37))
+        .stroke(Stroke::new(1.0, LINE))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::same(2))
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            ui.horizontal(|ui| {
+                for (code, label) in [("en", "EN"), ("pt", "PT")] {
+                    let active = current == code;
+                    let (rect, resp) = ui.allocate_exact_size(vec2(32.0, 24.0), Sense::click());
+                    let painter = ui.painter();
+                    if active {
+                        painter.rect(
+                            rect,
+                            CornerRadius::same(8),
+                            accent_alpha(44),
+                            Stroke::new(1.0, accent_alpha(120)),
+                            StrokeKind::Inside,
+                        );
+                    } else if resp.hovered() {
+                        painter.rect_filled(rect, CornerRadius::same(8), white_alpha(16));
+                    }
+                    painter.text(
+                        rect.center(),
+                        Align2::CENTER_CENTER,
+                        label,
+                        semibold(11.0),
+                        if active { ACCENT_TEXT } else { TEXT_2 },
+                    );
+                    if resp.clicked() && !active {
+                        clicked = Some(code);
+                    }
+                    resp.on_hover_cursor(CursorIcon::PointingHand);
+                }
+            });
+        });
+    clicked
 }
 
 /// Helper to keep the rich-text layout building terse in `main.rs`.

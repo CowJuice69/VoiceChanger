@@ -57,13 +57,13 @@ pub struct BaseFileStatus {
 /// Lowercase hex SHA-256 of a file (streamed in 128 KiB chunks).
 pub fn sha256_file(path: &Path) -> Result<String, RvcError> {
     let mut file = File::open(path)
-        .map_err(|err| RvcError::new(format!("falha ao abrir {}: {err}", path.display())))?;
+        .map_err(|err| RvcError::new(format!("failed to open {}: {err}", path.display())))?;
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 128 * 1024];
     loop {
         let n = file
             .read(&mut buf)
-            .map_err(|err| RvcError::new(format!("falha ao ler {}: {err}", path.display())))?;
+            .map_err(|err| RvcError::new(format!("failed to read {}: {err}", path.display())))?;
         if n == 0 {
             break;
         }
@@ -115,19 +115,19 @@ pub fn download_verified(
 ) -> Result<(), RvcError> {
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent)
-            .map_err(|err| RvcError::new(format!("falha ao criar {}: {err}", parent.display())))?;
+            .map_err(|err| RvcError::new(format!("failed to create {}: {err}", parent.display())))?;
     }
     let part = dest.with_extension("part");
     let response = ureq::get(url)
         .call()
-        .map_err(|err| RvcError::new(format!("falha ao baixar {url}: {err}")))?;
+        .map_err(|err| RvcError::new(format!("failed to download {url}: {err}")))?;
     let total = response
         .header("Content-Length")
         .and_then(|value| value.parse::<u64>().ok())
         .unwrap_or(expected_size);
     let mut reader = response.into_reader();
     let mut file = File::create(&part)
-        .map_err(|err| RvcError::new(format!("falha ao criar {}: {err}", part.display())))?;
+        .map_err(|err| RvcError::new(format!("failed to create {}: {err}", part.display())))?;
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 128 * 1024];
     let mut downloaded = 0u64;
@@ -135,19 +135,19 @@ pub fn download_verified(
         loop {
             let n = reader
                 .read(&mut buf)
-                .map_err(|err| RvcError::new(format!("erro de rede ao baixar {url}: {err}")))?;
+                .map_err(|err| RvcError::new(format!("network error while downloading {url}: {err}")))?;
             if n == 0 {
                 break;
             }
             file.write_all(&buf[..n]).map_err(|err| {
-                RvcError::new(format!("falha ao gravar {}: {err}", part.display()))
+                RvcError::new(format!("failed to write {}: {err}", part.display()))
             })?;
             hasher.update(&buf[..n]);
             downloaded += n as u64;
             progress(downloaded, total.max(expected_size));
         }
         file.flush()
-            .map_err(|err| RvcError::new(format!("falha ao gravar {}: {err}", part.display())))?;
+            .map_err(|err| RvcError::new(format!("failed to write {}: {err}", part.display())))?;
         Ok(())
     })();
     drop(file);
@@ -163,20 +163,20 @@ pub fn download_verified(
     if !actual.eq_ignore_ascii_case(expected_sha256) {
         let _ = std::fs::remove_file(&part);
         return Err(RvcError::new(format!(
-            "SHA-256 de {} não confere (esperado {expected_sha256}, obtido {actual}); download descartado",
+            "SHA-256 mismatch for {} (expected {expected_sha256}, got {actual}); download discarded",
             dest.display()
         )));
     }
     if expected_size > 0 && downloaded != expected_size {
         let _ = std::fs::remove_file(&part);
         return Err(RvcError::new(format!(
-            "tamanho de {} não confere (esperado {expected_size} bytes, obtido {downloaded})",
+            "size mismatch for {} (expected {expected_size} bytes, got {downloaded})",
             dest.display()
         )));
     }
     std::fs::rename(&part, dest).map_err(|err| {
         RvcError::new(format!(
-            "falha ao mover {} para {}: {err}",
+            "failed to move {} to {}: {err}",
             part.display(),
             dest.display()
         ))

@@ -73,32 +73,32 @@ impl RvcManifest {
     pub fn load(dir: &Path) -> Result<Self, RvcError> {
         let path = dir.join(RVC_MANIFEST_FILE);
         let text = std::fs::read_to_string(&path).map_err(|err| {
-            RvcError::new(format!("não foi possível ler {}: {err}", path.display()))
+            RvcError::new(format!("could not read {}: {err}", path.display()))
         })?;
         let text = text.trim_start_matches('\u{feff}');
         let manifest: Self = serde_json::from_str(text)
-            .map_err(|err| RvcError::new(format!("rvc.json inválido: {err}")))?;
+            .map_err(|err| RvcError::new(format!("invalid rvc.json: {err}")))?;
         manifest.validate()?;
         Ok(manifest)
     }
 
     pub fn validate(&self) -> Result<(), RvcError> {
         if self.name.trim().is_empty() {
-            return Err(RvcError::new("rvc.json sem 'name'"));
+            return Err(RvcError::new("rvc.json is missing 'name'"));
         }
         if self.license.trim().is_empty() {
             return Err(RvcError::new(
-                "rvc.json sem 'license' (declare a licença do modelo de voz)",
+                "rvc.json is missing 'license' (declare the voice model license)",
             ));
         }
         if self.consent.trim().is_empty() {
             return Err(RvcError::new(
-                "rvc.json sem 'consent' (declare voz própria/consentida e direitos de uso)",
+                "rvc.json is missing 'consent' (declare own/consented voice and usage rights)",
             ));
         }
         if !(8_000..=96_000).contains(&self.sample_rate) {
             return Err(RvcError::new(format!(
-                "sample_rate inválido: {}",
+                "invalid sample_rate: {}",
                 self.sample_rate
             )));
         }
@@ -106,19 +106,19 @@ impl RvcManifest {
             || (self.sample_rate as usize) != self.hop_length.saturating_mul(RVC_FPS as usize)
         {
             return Err(RvcError::new(format!(
-                "hop_length deve ser sample_rate/100 (RVC 100 fps); recebido sample_rate={} hop_length={}",
+                "hop_length must be sample_rate/100 (RVC 100 fps); got sample_rate={} hop_length={}",
                 self.sample_rate, self.hop_length
             )));
         }
         if self.content_dim != CONTENT_DIM {
             return Err(RvcError::new(format!(
-                "content_dim {} não suportado (apenas {CONTENT_DIM}, RVC v2 / ContentVec 768)",
+                "content_dim {} is not supported (only {CONTENT_DIM}, RVC v2 / ContentVec 768)",
                 self.content_dim
             )));
         }
         if !self.f0 {
             return Err(RvcError::new(
-                "modelos RVC sem f0 (nono) ainda não são suportados",
+                "RVC models without f0 (nono) are not supported yet",
             ));
         }
         if self.generator_file.trim().is_empty()
@@ -127,7 +127,7 @@ impl RvcManifest {
             || self.generator_file.contains("..")
         {
             return Err(RvcError::new(
-                "generator_file deve ser um nome de arquivo simples dentro da pasta do modelo",
+                "generator_file must be a plain file name inside the model folder",
             ));
         }
         Ok(())
@@ -214,7 +214,7 @@ impl RvcPipeline {
         for path in [&contentvec_path, &rmvpe_path, generator_path] {
             if !path.is_file() {
                 return Err(RvcError::new(format!(
-                    "arquivo de modelo não encontrado: {}",
+                    "model file not found: {}",
                     path.display()
                 )));
             }
@@ -298,17 +298,17 @@ impl RvcPipeline {
             .map_err(|err| RvcError::new(format!("ContentVec: {err}")))?
             .into_iter()
             .next()
-            .ok_or_else(|| RvcError::new("ContentVec não retornou saída"))?;
+            .ok_or_else(|| RvcError::new("ContentVec returned no output"))?;
         times.contentvec_ms = contentvec_start.elapsed().as_secs_f32() * 1000.0;
         if embed.shape.len() != 3 || embed.shape[2] != CONTENT_DIM {
             return Err(RvcError::new(format!(
-                "ContentVec retornou forma inesperada {:?} (esperado [1, F, {CONTENT_DIM}])",
+                "ContentVec returned an unexpected shape {:?} (expected [1, F, {CONTENT_DIM}])",
                 embed.shape
             )));
         }
         let f_frames = embed.shape[1];
         if f_frames == 0 {
-            return Err(RvcError::new("ContentVec não produziu nenhum quadro"));
+            return Err(RvcError::new("ContentVec produced no frames"));
         }
         let t_frames = 2 * f_frames;
 
@@ -333,21 +333,21 @@ impl RvcPipeline {
             .map_err(|err| RvcError::new(format!("RMVPE: {err}")))?
             .into_iter()
             .next()
-            .ok_or_else(|| RvcError::new("RMVPE não retornou saída"))?;
+            .ok_or_else(|| RvcError::new("RMVPE returned no output"))?;
         times.rmvpe_ms = rmvpe_start.elapsed().as_secs_f32() * 1000.0;
         if salience.shape.len() != 3
             || salience.shape[1] < n_frames
             || salience.shape[2] != RMVPE_BINS
         {
             return Err(RvcError::new(format!(
-                "RMVPE retornou forma inesperada {:?} (esperado [1, >= {n_frames}, {RMVPE_BINS}])",
+                "RMVPE returned an unexpected shape {:?} (expected [1, >= {n_frames}, {RMVPE_BINS}])",
                 salience.shape
             )));
         }
         let f0_all = dsp::rmvpe_f0(&salience.data, n_frames);
         if f0_all.len() < t_frames {
             return Err(RvcError::new(format!(
-                "RMVPE retornou {} quadros de f0, mas o gerador precisa de {t_frames}",
+                "RMVPE returned {} f0 frames, but the generator needs {t_frames}",
                 f0_all.len()
             )));
         }
@@ -382,12 +382,12 @@ impl RvcPipeline {
             .map_err(|err| RvcError::new(format!("gerador RVC: {err}")))?
             .into_iter()
             .next()
-            .ok_or_else(|| RvcError::new("gerador RVC não retornou saída"))?;
+            .ok_or_else(|| RvcError::new("RVC generator returned no output"))?;
         times.generator_ms = generator_start.elapsed().as_secs_f32() * 1000.0;
         let expected = t_frames * self.manifest.hop_length;
         if audio.data.len() < expected {
             return Err(RvcError::new(format!(
-                "gerador retornou {} amostras; esperado {expected} ({t_frames} quadros × hop {})",
+                "generator returned {} samples; expected {expected} ({t_frames} frames × hop {})",
                 audio.data.len(),
                 self.manifest.hop_length
             )));
@@ -518,7 +518,7 @@ mod tests {
             Ok(_) => panic!("arquivos base ausentes deveriam falhar"),
             Err(err) => err,
         };
-        assert!(err.to_string().contains("não encontrado"), "{err}");
+        assert!(err.to_string().contains("not found"), "{err}");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -9,7 +9,7 @@
 [![Windows 10/11](https://img.shields.io/badge/Windows-10%20%7C%2011-2f81f7?style=for-the-badge&logo=windows11&logoColor=white)](#)
 [![No account, no cloud](https://img.shields.io/badge/no%20account%20%C2%B7%20no%20cloud-100%25%20local-2f81f7?style=for-the-badge)](#)
 
-<img src="docs/screenshots/tela-inicial.png" alt="VoiceChanger home screen" width="540">
+<img src="docs/screenshots/home.png" alt="VoiceChanger home screen" width="540">
 
 *Home screen: pick a voice, pick where the sound goes, and click **Turn On VoiceChanger**.*
 
@@ -55,13 +55,13 @@ For VoiceChanger to show up as a **microphone** in Discord, OBS or games, you ne
 
 > 🎤 **For Discord/OBS/games:** install VB-Cable from the app (button in step 2), then pick `CABLE Output (VB-Audio Virtual Cable)` as the **microphone** in the app's voice settings. Turn off "Voice sensitivity / noise suppression" to hear the raw effect.
 
-> 🌐 *The app interface is in Brazilian Portuguese for now; this README is in English.*
+> 🌐 *English is the default. You can switch the interface to Brazilian Portuguese at any time with the **EN | PT** toggle in the footer (next to the shortcuts).*
 
 <div align="center">
 
 | Home screen | AI voice running |
 |---|---|
-| ![Home screen](docs/screenshots/tela-inicial.png) | ![AI voice active](docs/screenshots/voz-ia-ativa.png) |
+| ![Home screen](docs/screenshots/home.png) | ![AI voice active](docs/screenshots/ai-voice-active.png) |
 
 </div>
 
@@ -76,7 +76,7 @@ For VoiceChanger to show up as a **microphone** in Discord, OBS or games, you ne
 - **Can I use any voice?** Use only your own voice or voices you are allowed to use. The app never downloads voices and requires `license` and `consent` in `rvc.json`.
 - **Is the app code-signed?** Not yet — that is why Windows may show a warning the first time. The code is open source (MIT) and you can inspect or build it yourself.
 - **Does it work on Windows 10?** Yes, Windows 10/11 x64. Tested on Windows 11.
-- **Is the app available in English?** Not yet — the interface is in Brazilian Portuguese; other languages are planned.
+- **Can I change the language?** Yes. The app is in English by default; click **PT** in the footer's language switch to use Brazilian Portuguese (click **EN** to switch back). The choice is saved in `settings.json`.
 
 ## 🛠️ Common problems
 
@@ -202,7 +202,8 @@ generator ONNX: phone, phone_lengths, pitch, pitchf, ds, rnd → audio [1,1,2F*h
   - **Step 2 "Choose where the sound goes"**: two radio cards with icons (headphones/microphone) — **"Listen on my headphones or speakers"** (shows the real target: explicit choice, Windows default, or the first real speaker when the default is `CABLE Input`; never the virtual cable) and **"Use as a microphone in Discord, OBS or games"** (shows "✓ VB-Cable installed" or, when missing, the disabled card with "⚠ Requires VB-Cable (free)" and the amber panel "To use it as a microphone, install VB-Cable (free) — it is required" with the guided install button). Selecting the virtual microphone shows the green "Virtual microphone ready" strip with `CABLE Output` instructions.
   - **Primary button** in a green gradient (or red "Turn Off VoiceChanger" while running) with a power icon, and a status line below: "All set · DirectML (GPU) · estimated latency ~0.56 s · AI takes ~5 s to load" (the estimate follows the chosen block; in Effects it shows the DSP latency) or, while running, "Capturing … playing on …".
   - **Footer**: **"▸ Advanced & diagnostics — devices, latency, tests"** expands a card with output device, output checkbox, measurements (`ui_meters`), neural test model, hotkeys and data folder; shortcuts highlighted on the right. Responsive layout (minimum 660×720; cards and text adapt).
-  - States verified by screenshots: idle AI tab, voice and block menus open, Effects tab, virtual microphone selected, advanced expanded, **running with RVC** (green status, blocks converted, "Turn Off" CTA), narrow window and the **no-VB-Cable** state (amber pill, disabled microphone card and install panel).
+  - **Language**: English by default, with an **EN | PT** toggle in the footer (Brazilian Portuguese); the choice is stored as `"language"` in `settings.json`. Built-in preset names are localized too (e.g. "Monster" / "Monstro"); notifications from lower-level components (devices, model loading) are in English.
+  - States verified by screenshots: idle AI tab, voice and block menus open, Effects tab, virtual microphone selected, advanced expanded, **running with RVC** (green status, blocks converted, "Turn Off" CTA), narrow window, the **no-VB-Cable** state (amber pill, disabled microphone card and install panel) and the Portuguese toggle.
 - **VB-Cable**: detects `CABLE Input`/`CABLE Output` and also the multichannel endpoints `CABLE In 16ch`/`CABLE Out 16ch` (the canonical pair is preferred; the `16ch` endpoint is recognized as a virtual cable and is never treated as a "real speaker"), guided installation through the official VB-Audio installer (official package bundled AS IS), onboarding instructions and attribution (www.vb-cable.com, donationware, link to donate).
 - **Presets**: 9 built-in + save current settings with a name, overwrite, delete, restore defaults.
 - **Persistence** in `%APPDATA%\VoiceChanger\` (or `VOICECHANGER_DATA_DIR` if set): `presets.json`, `settings.json` (preset, parameters, monitor, output, neural model, RVC voice, transpose), `models/`.
@@ -219,7 +220,7 @@ crates/
   vc-ort/      ONNX Runtime (ort 2.0): DirectML/CPU sessions and multi-input/output wrapper
   vc-neural/   ONNX streaming, worker, fallback, built-in demo — 11 tests
   vc-rvc/      RVC ONNX: ContentVec, RMVPE (mel + decode), generator, streaming with context + SOLA + overlap-add, downloader — 22 tests (1 network test ignored)
-  vc-app/      egui/eframe binary (main.rs + ui_kit.rs: theme, fonts and painted widgets)
+  vc-app/      egui/eframe binary (main.rs + ui_kit.rs: theme/fonts/painted widgets + i18n.rs: EN/PT) — 2 tests
 docs/screenshots/  real app screenshots used in this README
 tools/gen_demo_model.py   demo neural model generator (Python + onnx + numpy)
 vendor/vb-cable/          official VBCABLE_Driver_Pack46.zip (AS IS) + license README
@@ -236,8 +237,8 @@ Requires stable Rust (tested with 1.100) and the MSVC toolchain on Windows.
 cargo run -p vc-app --release
 
 # tests (unit and light integration; does not use the large models)
-# current total: 72 tests passing (the network test is ignored by default; it was run with --ignored and passed)
-cargo test -p vc-dsp -p vc-presets -p vc-audio -p vc-cable -p vc-neural -p vc-rvc
+# current total: 74 tests passing (the network test is ignored by default; it was run with --ignored and passed)
+cargo test -p vc-dsp -p vc-presets -p vc-audio -p vc-cable -p vc-neural -p vc-rvc -p vc-app
 
 # network test ignored by default (downloads a small file from Hugging Face and validates SHA-256)
 cargo test -p vc-rvc -- --ignored download_verified_live_small_file
@@ -393,7 +394,7 @@ There is no free code-signing for a new Windows kernel driver (Microsoft attesta
 
 ## Credits and third-party licenses
 
-> 📄 The complete list of third-party components, licenses and attributions — including the **311 Rust libraries** compiled into the executable, ONNX Runtime, DirectML, bundled fonts, VB-Cable and downloaded models — is in **[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)** (in Portuguese).
+> 📄 The complete list of third-party components, licenses and attributions — including the **311 Rust libraries** compiled into the executable, ONNX Runtime, DirectML, bundled fonts, VB-Cable and downloaded models — is in **[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)**.
 
 - [VB-Cable](https://vb-audio.com/Cable/) — VB-Audio Software, donationware. Official package AS IS in `vendor/vb-cable/`; origin www.vb-cable.com; donate at https://shop.vb-audio.com/en/win-apps/11-vb-cable.html
 - **RVC / ContentVec / RMVPE / HuBERT**: RVC-Project (MIT), ContentVec (MIT), RMVPE (MIT), HuBERT/fairseq (MIT). ONNX weights used in tests/downloader: `ohnoitsaninja/rvc-base-onnx` and `ozada/onnx_rvc` (MIT license declared on Hugging Face), with credit to the original authors. The `woman_1.onnx` voice model is a local test artifact only.

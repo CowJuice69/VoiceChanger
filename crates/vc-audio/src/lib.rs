@@ -297,11 +297,11 @@ impl AudioEngine {
         };
 
         let input_supported = input_device.default_input_config().map_err(|e| {
-            AudioError(format!("falha ao consultar a configuração de entrada: {e}"))
+            AudioError(format!("failed to query the input configuration: {e}"))
         })?;
         let output_supported = output_device
             .default_output_config()
-            .map_err(|e| AudioError(format!("falha ao consultar a configuração de saída: {e}")))?;
+            .map_err(|e| AudioError(format!("failed to query the output configuration: {e}")))?;
 
         let input_format = input_supported.sample_format();
         let output_format = output_supported.sample_format();
@@ -322,7 +322,7 @@ impl AudioEngine {
             match vc_rvc::spawn_rvc_stream(&stream_options, input_config.sample_rate) {
                 Ok(stream) => Some(stream),
                 Err(err) => {
-                    neural_warning = Some(format!("Voz RVC indisponível: {err}. Usando só o DSP."));
+                    neural_warning = Some(format!("RVC voice unavailable: {err}. Using DSP only."));
                     None
                 }
             }
@@ -332,7 +332,7 @@ impl AudioEngine {
                     Ok(stream) => Some(stream),
                     Err(err) => {
                         neural_warning = Some(format!(
-                            "Modelo neural indisponível: {err}. Usando só o DSP."
+                            "Neural model unavailable: {err}. Using DSP only."
                         ));
                         None
                     }
@@ -389,17 +389,17 @@ impl AudioEngine {
             (SampleFormat::U16, SampleFormat::U16) => build!(u16, u16),
             _ => {
                 return Err(AudioError(format!(
-                    "formatos de amostra não suportados ainda: entrada {input_format:?}, saída {output_format:?}"
+                    "sample formats not supported yet: input {input_format:?}, output {output_format:?}"
                 )));
             }
         }?;
 
         input_stream
             .play()
-            .map_err(|e| AudioError(format!("falha ao iniciar a captura: {e}")))?;
+            .map_err(|e| AudioError(format!("failed to start capture: {e}")))?;
         output_stream
             .play()
-            .map_err(|e| AudioError(format!("falha ao iniciar a reprodução: {e}")))?;
+            .map_err(|e| AudioError(format!("failed to start playback: {e}")))?;
 
         Ok(Self {
             _input: input_stream,
@@ -554,7 +554,7 @@ where
             },
             None,
         )
-        .map_err(|e| AudioError(format!("falha ao abrir o stream de entrada: {e}")))?;
+        .map_err(|e| AudioError(format!("failed to open the input stream: {e}")))?;
 
     // ---------- output (monitor playback) ----------
     let out_shared = shared.clone();
@@ -631,7 +631,7 @@ where
             },
             None,
         )
-        .map_err(|e| AudioError(format!("falha ao abrir o stream de saída: {e}")))?;
+        .map_err(|e| AudioError(format!("failed to open the output stream: {e}")))?;
 
     Ok((input_stream, output_stream))
 }

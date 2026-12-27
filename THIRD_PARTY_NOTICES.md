@@ -1,83 +1,83 @@
-# Avisos de terceiros — VoiceChanger (Third-Party Notices)
+# Third-Party Notices — VoiceChanger
 
-Última atualização: 27/12/2026 · versão **0.6.0-beta.1**
+Last updated: 2026-12-27 · version **0.6.0-beta.1**
 
-O VoiceChanger é distribuído sob a licença **MIT** (veja [`LICENSE`](LICENSE), © 2026 CowJuice69). Este documento reúne os avisos de terceiros exigidos ou recomendados pelas licenças dos componentes usados pelo aplicativo: o que vai dentro do executável, o que é usado ou baixado em tempo de execução e o que existe apenas no ambiente de desenvolvimento. Marcas e nomes citados pertencem aos seus respectivos donos.
+VoiceChanger is distributed under the **MIT license** (see [`LICENSE`](LICENSE), © 2026 CowJuice69). This document collects the third-party notices required or recommended by the licenses of the components used by the application: what is embedded in the executable, what is used or downloaded at runtime, and what exists only in the development environment. Names and trademarks mentioned belong to their respective owners.
 
-## Resumo
+## Summary
 
-| Componente | Onde fica | Licença |
+| Component | Where it lives | License |
 |---|---|---|
-| **Pacote oficial VB-CABLE** (VB-Audio Software) | **Embutido byte a byte no executável** (`vendor/vb-cable/VBCABLE_Driver_Pack46.zip`); extraído só quando o usuário inicia a instalação | Donationware proprietário da VB-Audio (EULA do pacote), redistribuído AS IS — ver [§1](#1-vb-cable--vb-audio-software-incluído-no-executável) |
-| **ONNX Runtime 1.31.0** (build DirectML) | Linkado estaticamente dentro do `voicechanger.exe` (via `ort`/`ort-sys` 2.0.0-rc.15) | MIT (© Microsoft Corporation) — ver [§2](#2-onnx-runtime-1310--mit) |
-| **DirectML** (`DirectML.dll` 1.15.4, Microsoft.AI.DirectML) | Copiado por `ort-sys` para a pasta de saída do build, ao lado do exe; **não** é embutido no executável nem no release portátil — em uso normal o app usa o DirectML do Windows | Termos de Licença de Software da Microsoft para DirectML (proprietário, redistribuível) — ver [§2.1](#21-directml-directmldll-1154--redistribuível-proprietário-da-microsoft) |
-| **311 bibliotecas Rust** | Compiladas dentro do executável | MIT, Apache-2.0, ISC, BSD, Unicode-3.0, Zlib, CDLA-Permissive-2.0, Unlicense, BSL-1.0, bzip2-1.0.6 etc. — ver [§5](#5-bibliotecas-rust-no-executável) |
-| **Fontes embutidas do egui/epaint** (Ubuntu-Light, NotoEmoji, emoji-icon-font/egui-icons, Hack) | Dentro do executável (fallback quando o Windows não tem Segoe UI) | Ubuntu Font Licence 1.0; SIL OFL 1.1; MIT; Hack/DejaVu/Bitstream Vera — ver [§3](#3-fontes) |
-| **Segoe UI / Segoe UI Semibold** | Carregadas em tempo de execução de `C:\Windows\Fonts`; **não redistribuídas** | Licença de fonte do Windows (Microsoft) — ver [§3](#3-fontes) |
-| **Modelos base ContentVec e RMVPE** | **Não embutidos**: baixados sob demanda pelo app (SHA-256 fixado) só quando o usuário pede | MIT (conforme declarado nos repositórios de origem) — ver [§4](#4-modelos-baixados-em-tempo-de-execução-não-distribuídos) |
-| **Vozes RVC** | Fornecidas pelo usuário; nunca baixadas nem embutidas pelo app | Definida pelo usuário em `rvc.json` (`license` e `consent` obrigatórios) |
-| Ferramentas de build/teste (`hound`, Python + onnx + numpy etc.) | Não distribuídas | Ver [§6](#6-ferramentas-e-componentes-apenas-de-desenvolvimento-não-distribuídos) |
+| **Official VB-CABLE package** (VB-Audio Software) | **Embedded byte-for-byte in the executable** (`vendor/vb-cable/VBCABLE_Driver_Pack46.zip`); extracted only when the user starts the installation | VB-Audio proprietary donationware (package EULA), redistributed AS IS — see [§1](#1-vb-cable--vb-audio-software-embedded-in-the-executable) |
+| **ONNX Runtime 1.31.0** (DirectML build) | Statically linked into `voicechanger.exe` (via `ort`/`ort-sys` 2.0.0-rc.15) | MIT (© Microsoft Corporation) — see [§2](#2-onnx-runtime-1310--mit) |
+| **DirectML** (`DirectML.dll` 1.15.4, Microsoft.AI.DirectML) | Copied by `ort-sys` into the build output folder next to the exe; **not** embedded in the executable or in the portable release — in normal use the app loads the Windows DirectML | Microsoft Software License Terms for DirectML (proprietary, redistributable) — see [§2.1](#21-directml-directmldll-1154--microsoft-proprietary-redistributable) |
+| **311 Rust libraries** | Compiled into the executable | MIT, Apache-2.0, ISC, BSD, Unicode-3.0, Zlib, CDLA-Permissive-2.0, Unlicense, BSL-1.0, bzip2-1.0.6 etc. — see [§5](#5-rust-libraries-in-the-executable) |
+| **egui/epaint bundled fonts** (Ubuntu-Light, NotoEmoji, emoji-icon-font/egui-icons, Hack) | Inside the executable (fallback when Windows lacks Segoe UI) | Ubuntu Font Licence 1.0; SIL OFL 1.1; MIT; Hack/DejaVu/Bitstream Vera — see [§3](#3-fonts) |
+| **Segoe UI / Segoe UI Semibold** | Loaded at runtime from `C:\Windows\Fonts`; **not redistributed** | Windows font license (Microsoft) — see [§3](#3-fonts) |
+| **Base models ContentVec and RMVPE** | **Not embedded**: downloaded on demand by the app (pinned SHA-256) only when the user asks | MIT (as declared in the source repositories) — see [§4](#4-models-downloaded-at-runtime-not-distributed) |
+| **RVC voices** | Provided by the user; never downloaded or bundled by the app | Defined by the user in `rvc.json` (`license` and `consent` are mandatory) |
+| Build/test tools (`hound`, Python + onnx + numpy etc.) | Not distributed | See [§6](#6-development-only-tools-and-components-not-distributed) |
 
-## 1. VB-CABLE — VB-Audio Software (incluído no executável)
+## 1. VB-CABLE — VB-Audio Software (embedded in the executable)
 
-- **Arquivo:** `vendor/vb-cable/VBCABLE_Driver_Pack46.zip` — pacote oficial **sem nenhuma modificação**, embutido no executável via `include_bytes!` em `crates/vc-cable`.
-- **Origem:** https://vb-audio.com/Cable/ (download direto: `https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack46.zip`)
-- **Versão:** Pack46 · **SHA-256:** `bc44e8974191a5a2427d6c979e2dab08dbb09925f3f435dfa2f0ba3e45b6eb90`
-- **Autor:** VB-Audio Software (Vincent Burel) — https://www.vb-cable.com
-- **Licença:** donationware proprietário da VB-Audio. Todos os direitos continuam com o autor, conforme o EULA em `readme.txt` dentro do próprio zip e a página https://vb-audio.com/Services/licensing.htm (seção "VB-CABLE Distribution with another product").
-- **O que o VoiceChanger faz:** embute e redistribui o pacote **AS IS**; só o extrai e executa o instalador **oficial** (`VBCABLE_Setup_x64.exe` / `VBCABLE_Setup.exe`) quando o usuário clica em "Instalar microfone virtual (VB-Cable)" e confirma o UAC; não faz instalação silenciosa, não modifica nem repackageia o pacote; exibe atribuição (www.vb-cable.com, donationware) e link para doar/comprar licença: https://shop.vb-audio.com/en/win-apps/11-vb-cable.html
-- **Não incluídos:** os pacotes adicionais VB-CABLE A+B e C+D não podem ser embutidos/distribuídos por este projeto.
-- **Ambiente profissional:** empresas/instituições com usuários que não contribuem devem comprar licenças em volume com a VB-Audio.
-- Mais detalhes: [`vendor/vb-cable/README.md`](vendor/vb-cable/README.md).
+- **File:** `vendor/vb-cable/VBCABLE_Driver_Pack46.zip` — official package **without any modification**, embedded in the executable via `include_bytes!` in `crates/vc-cable`.
+- **Origin:** https://vb-audio.com/Cable/ (direct download: `https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack46.zip`)
+- **Version:** Pack46 · **SHA-256:** `bc44e8974191a5a2427d6c979e2dab08dbb09925f3f435dfa2f0ba3e45b6eb90`
+- **Author:** VB-Audio Software (Vincent Burel) — https://www.vb-cable.com
+- **License:** VB-Audio proprietary donationware. All rights remain with the author, per the EULA in `readme.txt` inside the zip and the page https://vb-audio.com/Services/licensing.htm (section "VB-CABLE Distribution with another product").
+- **What VoiceChanger does:** embeds and redistributes the package **AS IS**; only extracts and runs the **official** setup (`VBCABLE_Setup_x64.exe` / `VBCABLE_Setup.exe`) when the user clicks "Install virtual microphone (VB-Cable)" and confirms the UAC prompt; no silent installation, no modification or repackaging; shows attribution (www.vb-cable.com, donationware) and a link to donate/buy a license: https://shop.vb-audio.com/en/win-apps/11-vb-cable.html
+- **Not included:** the add-on packages VB-CABLE A+B and C+D must not be embedded or distributed by this project.
+- **Professional environments:** companies/institutions with users who do not contribute must buy volume licenses from VB-Audio.
+- More details: [`vendor/vb-cable/README.md`](vendor/vb-cable/README.md).
 
 ## 2. ONNX Runtime 1.31.0 — MIT
 
-- **Uso:** execução dos modelos ONNX do RVC (ContentVec, RMVPE e gerador) na GPU via DirectML e na CPU via ONNX Runtime.
-- **Como entra:** crates `ort` 2.0.0-rc.15 / `ort-sys` 2.0.0-rc.15 (MIT OR Apache-2.0, https://github.com/pykeio/ort, © Pyke developers). Com a feature `download-binaries`, o `ort-sys` baixa os binários pré-compilados do ONNX Runtime 1.31.0 (conjunto `x86_64-pc-windows-msvc+directml`, SHA-256 `f99aaef23f12986abb05924c944d8433521263ad756b462df762a5a982c98405`, servidos por `cdn.pyke.io`) e os linka estaticamente no executável.
-- **Copyright:** © Microsoft Corporation. Todos os direitos reservados.
-- **Licença:** MIT — https://github.com/microsoft/onnxruntime (texto de referência em [§7](#7-texto-de-referência-da-licença-mit)).
+- **Use:** runs the ONNX models of RVC (ContentVec, RMVPE and the generator) on the GPU via DirectML and on the CPU via ONNX Runtime.
+- **How it gets in:** crates `ort` 2.0.0-rc.15 / `ort-sys` 2.0.0-rc.15 (MIT OR Apache-2.0, https://github.com/pykeio/ort, © Pyke developers). With the `download-binaries` feature, `ort-sys` downloads the prebuilt ONNX Runtime 1.31.0 binaries (set `x86_64-pc-windows-msvc+directml`, SHA-256 `f99aaef23f12986abb05924c944d8433521263ad756b462df762a5a982c98405`, served by `cdn.pyke.io`) and links them statically into the executable.
+- **Copyright:** © Microsoft Corporation. All rights reserved.
+- **License:** MIT — https://github.com/microsoft/onnxruntime (reference text in [§7](#7-mit-license-reference-text)).
 
-### 2.1 DirectML (`DirectML.dll` 1.15.4) — redistribuível proprietário da Microsoft
+### 2.1 DirectML (`DirectML.dll` 1.15.4) — Microsoft proprietary redistributable
 
-- **Arquivo:** `DirectML.dll` 1.15.4 (ProductVersion `1.15.4+241025-1615.1.dml-1.15.fac7597`, 18.527.776 bytes, SHA-256 `9c9e6d822561c6c41b90e6994b3e8857cf1d66dbfb1e0c4c799c7c89b4e92da1`), parte do pacote NuGet **Microsoft.AI.DirectML** 1.15.4, © Microsoft Corporation. Todos os direitos reservados.
-- **Como entra:** o `ort-sys` (build `x86_64-pc-windows-msvc+directml`) copia o `DirectML.dll` para a pasta de saída do build (`target\<perfil>\`). Ele **não** é embutido no `voicechanger.exe`; o executável portátil do release é distribuído sem esse DLL. Em uso normal o ONNX Runtime carrega o `DirectML.dll` do Windows (componente do DirectX 12 presente em `System32`); se o DirectML não estiver disponível ou falhar, o app cai para o ONNX Runtime na CPU e depois para o `tract`.
-- **Licença:** **não é open source**. Regida pelos "MICROSOFT SOFTWARE LICENSE TERMS — MICROSOFT DIRECTX MACHINE LEARNING (DIRECTML)" — https://www.nuget.org/packages/Microsoft.AI.DirectML/1.15.4/license
-- **Resumo dos termos (não substitui o texto oficial):** o software é licenciado, não vendido; pode ser instalado e usado apenas no Windows e Xbox; é permitido copiá-lo e distribuí-lo em aplicativos, serviços e jogos desenvolvidos com ferramentas/frameworks de Machine Learning que rodem no Windows e Xbox; é fornecido "como está", sem garantias, com limitação de responsabilidade (danos diretos limitados a US$ 5,00, na medida permitida); há cláusulas de arbitragem obrigatória e renúncia a ações coletivas para residentes/negócios nos EUA; é proibido burlar limitações técnicas ou remover avisos da Microsoft.
-- Ao redistribuir o `DirectML.dll` junto com o app, mantenha este aviso e o texto oficial da licença.
+- **File:** `DirectML.dll` 1.15.4 (ProductVersion `1.15.4+241025-1615.1.dml-1.15.fac7597`, 18,527,776 bytes, SHA-256 `9c9e6d822561c6c41b90e6994b3e8857cf1d66dbfb1e0c4c799c7c89b4e92da1`), part of the NuGet package **Microsoft.AI.DirectML** 1.15.4, © Microsoft Corporation. All rights reserved.
+- **How it gets in:** `ort-sys` (build `x86_64-pc-windows-msvc+directml`) copies `DirectML.dll` into the build output folder (`target\<profile>\`). It is **not** embedded in `voicechanger.exe`; the portable executable in the release ships without this DLL. In normal use ONNX Runtime loads the Windows `DirectML.dll` (a DirectX 12 component present in `System32`); if DirectML is unavailable or fails, the app falls back to ONNX Runtime on the CPU and then to `tract`.
+- **License:** **not open source.** Governed by the "MICROSOFT SOFTWARE LICENSE TERMS — MICROSOFT DIRECTX MACHINE LEARNING (DIRECTML)" — https://www.nuget.org/packages/Microsoft.AI.DirectML/1.15.4/license
+- **Summary of terms (does not replace the official text):** the software is licensed, not sold; it may be installed and used only on Windows and Xbox; you may copy and distribute it in applications, services and games developed with Machine Learning tools/frameworks that run on Windows and Xbox; it is provided "as is", without warranties, with a limitation of liability (direct damages capped at US$ 5.00, where permitted); binding arbitration and class-action waiver apply to US residents/businesses; you may not work around technical limitations or remove Microsoft notices.
+- When redistributing `DirectML.dll` together with the app, keep this notice and the official license text.
 
-## 3. Fontes
+## 3. Fonts
 
-- **Carregadas do Windows em tempo de execução (não redistribuídas):** `Segoe UI` (`C:\Windows\Fonts\segoeui.ttf`) e `Segoe UI Semibold` (`seguisb.ttf`). São fontes do sistema operacional, © Microsoft Corporation, usadas pelo app como qualquer outro aplicativo do Windows.
-- **Embutidas no executável (via `epaint`/`egui` 0.38.1, MIT OR Apache-2.0):** usadas como fallback quando as fontes do Windows não estão disponíveis (ou para ícones):
+- **Loaded from Windows at runtime (not redistributed):** `Segoe UI` (`C:\Windows\Fonts\segoeui.ttf`) and `Segoe UI Semibold` (`seguisb.ttf`). These are operating-system fonts, © Microsoft Corporation, used by the app like any other Windows application.
+- **Embedded in the executable (via `epaint`/`egui` 0.38.1, MIT OR Apache-2.0):** used as a fallback when the Windows fonts are not available (or for icons):
   - `Ubuntu-Light.ttf` — © Canonical Ltd., **Ubuntu Font Licence 1.0**.
   - `NotoEmoji-Regular.ttf` — © Google LLC, **SIL Open Font License 1.1**.
-  - `emoji-icon-font.ttf` — © 2014 John Slegers, **MIT** (https://github.com/jslegers/emoji-icon-font); o subconjunto `egui-icons.ttf` (5 glifos do egui) também é MIT.
-  - `Hack-Regular.ttf` — © 2018 Source Foundry Authors, **MIT**; inclui obras derivadas do DejaVu (domínio público) e Bitstream Vera Sans Mono © 2003 Bitstream Inc. (**Bitstream Vera License**, nomes reservados "Bitstream" e "Vera").
-- Os textos completos dessas licenças acompanham o crate `epaint_default_fonts` (arquivos `UFL.txt`, `OFL.txt`, `emoji-icon-font-mit-license.txt`, `Hack-Regular.txt`, `egui-icons.txt`) em https://github.com/emilk/egui.
+  - `emoji-icon-font.ttf` — © 2014 John Slegers, **MIT** (https://github.com/jslegers/emoji-icon-font); the `egui-icons.ttf` subset (5 egui glyphs) is MIT as well.
+  - `Hack-Regular.ttf` — © 2018 Source Foundry Authors, **MIT**; includes work derived from DejaVu (public domain) and Bitstream Vera Sans Mono © 2003 Bitstream Inc. (**Bitstream Vera License**, reserved names "Bitstream" and "Vera").
+- The full texts of these licenses ship with the `epaint_default_fonts` crate (`UFL.txt`, `OFL.txt`, `emoji-icon-font-mit-license.txt`, `Hack-Regular.txt`, `egui-icons.txt`) at https://github.com/emilk/egui.
 
-## 4. Modelos baixados em tempo de execução (não distribuídos)
+## 4. Models downloaded at runtime (not distributed)
 
-Nenhum modelo de IA é embutido no executável. Ao pedir "Baixar modelos básicos", o app baixa os seguintes arquivos com tamanho e SHA-256 fixados em `crates/vc-rvc/src/download.rs`:
+No AI model is embedded in the executable. When you click "Download base models", the app downloads the following files with size and SHA-256 pinned in `crates/vc-rvc/src/download.rs`:
 
-| Arquivo | Origem (Hugging Face) | Licença declarada |
+| File | Source (Hugging Face) | Declared license |
 |---|---|---|
 | `contentvec_768.onnx` (ContentVec 768, ~378 MB) | `ozada/onnx_rvc` | MIT |
 | `rmvpe.onnx` (RMVPE, ~362 MB) | `ohnoitsaninja/rvc-base-onnx` | MIT |
 
-- **ContentVec** — representação de fala auto-supervisionada para conversão de voz; projeto e pesos originais © autores do ContentVec (licença MIT). Construído sobre **HuBERT** / **fairseq** © Meta Platforms, Inc. (MIT).
-- **RMVPE** — estimador de pitch para música/voz; pesos ONNX convertidos do modelo RMVPE original (© autores; licença MIT declarada).
-- **RVC (Retrieval-based Voice Conversion)** — projeto de referência © RVC-Project (MIT), usado como referência de pipeline (ContentVec + RMVPE + gerador).
-- **Vozes RVC:** o app nunca baixa nem inclui modelos de voz. Cada voz é fornecida pelo usuário em `%APPDATA%\VoiceChanger\models\rvc\<id>\` com `rvc.json`, que exige `license` e `consent`; o modelo `woman_1.onnx` usado em testes locais (repositório `ozada/onnx_rvc`, origem da voz não verificada) não faz parte do repositório nem do release.
+- **ContentVec** — self-supervised speech representation for voice conversion; original project and weights © the ContentVec authors (MIT license). Built on **HuBERT** / **fairseq** © Meta Platforms, Inc. (MIT).
+- **RMVPE** — pitch estimator for music/voice; ONNX weights converted from the original RMVPE model (© the authors; MIT license as declared).
+- **RVC (Retrieval-based Voice Conversion)** — reference project © RVC-Project (MIT), used as the pipeline reference (ContentVec + RMVPE + generator).
+- **RVC voices:** the app never downloads or bundles voice models. Each voice is provided by the user in `%APPDATA%\VoiceChanger\models\rvc\<id>\` with `rvc.json`, which requires `license` and `consent`; the `woman_1.onnx` model used in local tests (repository `ozada/onnx_rvc`, voice origin unverified) is not part of the repository or the release.
 
-## 5. Bibliotecas Rust no executável
+## 5. Rust libraries in the executable
 
-- **Escopo:** 311 crates de terceiros alcançados por dependências normais de runtime para `x86_64-pc-windows-msvc` (`cargo tree -p vc-app --target x86_64-pc-windows-msvc -e normal`), além dos crates internos do workspace (`vc-*`, licença MIT deste projeto).
-- **Licenças:** conforme declarado no campo `license` do `Cargo.toml` de cada crate no `Cargo.lock` (versão 0.6.0-beta.1), listadas abaixo. Onde há `OR` ou `/`, o crate é oferecido sob qualquer das licenças listadas; onde há `AND`, todas se aplicam. **216 dos 311 crates** usam a escolha dupla MIT/Apache-2.0. Os demais incluem MIT, Apache-2.0 (11 crates, ex.: `cpal`, `winit`, `accesskit_winit`), ISC, BSD-2/3-Clause, Zlib, Unicode-3.0 (crates `icu_*`, `zerovec` etc.), Unlicense (ex.: `byteorder`, `memchr`), BSL-1.0 (`clipboard-win`, `error-code`), CDLA-Permissive-2.0 (`webpki-roots`) e bzip2-1.0.6 (`libbz2-rs-sys`). Um crate oferece a escolha `Apache-2.0 OR GPL-2.0-only` (`self_cell`), da qual se aplica a Apache-2.0. Nenhuma obrigação copyleft se aplica ao executável.
-- **Textos completos:** cada crate está publicado em https://crates.io com o respectivo arquivo `LICENSE`; os fontes ficam no cache do Cargo (`%USERPROFILE%\.cargo\registry\src\`). Para o texto da licença MIT aplicável a estes componentes, veja [§7](#7-texto-de-referência-da-licença-mit).
+- **Scope:** 311 third-party crates reached through normal runtime dependencies for `x86_64-pc-windows-msvc` (`cargo tree -p vc-app --target x86_64-pc-windows-msvc -e normal`), plus the internal workspace crates (`vc-*`, this project's MIT license).
+- **Licenses:** as declared in each crate's `Cargo.toml` `license` field for the `Cargo.lock` versions (0.6.0-beta.1), listed below. Where `OR` or `/` appears, the crate is offered under any of the listed licenses; where `AND` appears, all apply. **216 of the 311 crates** use the MIT/Apache-2.0 dual choice. The rest include MIT, Apache-2.0 (11 crates, e.g. `cpal`, `winit`, `accesskit_winit`), ISC, BSD-2/3-Clause, Zlib, Unicode-3.0 (`icu_*`, `zerovec` etc.), Unlicense (e.g. `byteorder`, `memchr`), BSL-1.0 (`clipboard-win`, `error-code`), CDLA-Permissive-2.0 (`webpki-roots`) and bzip2-1.0.6 (`libbz2-rs-sys`). One crate offers the choice `Apache-2.0 OR GPL-2.0-only` (`self_cell`), for which Apache-2.0 applies. No copyleft obligation applies to the executable.
+- **Full texts:** each crate is published on https://crates.io with its own `LICENSE` file; the sources are in the Cargo cache (`%USERPROFILE%\.cargo\registry\src\`). For the MIT license text applicable to these components, see [§7](#7-mit-license-reference-text).
 
-### 5.1 Principais dependências diretas
+### 5.1 Main direct dependencies
 
-| Crate | Versão | Licença | Projeto |
+| Crate | Version | License | Project |
 |---|---|---|---|
 | `eframe`, `egui`, `epaint` | 0.38.1 | MIT OR Apache-2.0 | https://github.com/emilk/egui |
 | `cpal` | 0.18.2 | Apache-2.0 | https://github.com/RustAudio/cpal |
@@ -86,19 +86,19 @@ Nenhum modelo de IA é embutido no executável. Ao pedir "Baixar modelos básico
 | `global-hotkey` | 0.11.0 | Apache-2.0 OR MIT | https://github.com/tauri-apps/global-hotkey |
 | `zip` | 9.10.1 | MIT | https://github.com/zip-rs/zip2 |
 | `sha2` | 0.11.3 | MIT OR Apache-2.0 | https://github.com/RustCrypto/hashes |
-| `windows-sys` | 0.60.2 (e transitivas 0.52.0 / 0.59.0 / 0.61.2 / 0.101.0) | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
+| `windows-sys` | 0.60.2 (plus transitive 0.52.0 / 0.59.0 / 0.61.2 / 0.101.0) | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
 | `ort`, `ort-sys` | 2.0.0-rc.15 | MIT OR Apache-2.0 | https://github.com/pykeio/ort |
 | `tract`, `tract-onnx` | 0.23.12 | MIT OR Apache-2.0 | https://github.com/sonos/tract |
 | `ndarray` | 0.17.2 | MIT OR Apache-2.0 | https://github.com/rust-ndarray/ndarray |
 | `ureq` | 2.12.1 | MIT OR Apache-2.0 | https://github.com/algesten/ureq |
 | `serde`, `serde_json` | 1.0.230 / 1.0.157 | MIT OR Apache-2.0 | https://github.com/serde-rs |
 | `flate2` | 1.1.11 | MIT OR Apache-2.0 | https://github.com/rust-lang/flate2-rs |
-| `rustls` / `ring` / `webpki-roots` (TLS do downloader) | 0.23.49 / 0.17.14 / 0.26.11 + 1.0.12 | Apache-2.0 OR ISC OR MIT / Apache-2.0 AND ISC / CDLA-Permissive-2.0 | https://github.com/rustls · https://github.com/briansmith/ring · https://github.com/rustls/webpki-roots |
-| `hound` (apenas dev/exemplos — não vai no executável) | 3.5.1 | Apache-2.0 | https://github.com/ruuda/hound |
+| `rustls` / `ring` / `webpki-roots` (downloader TLS) | 0.23.49 / 0.17.14 / 0.26.11 + 1.0.12 | Apache-2.0 OR ISC OR MIT / Apache-2.0 AND ISC / CDLA-Permissive-2.0 | https://github.com/rustls · https://github.com/briansmith/ring · https://github.com/rustls/webpki-roots |
+| `hound` (dev/examples only — not in the executable) | 3.5.1 | Apache-2.0 | https://github.com/ruuda/hound |
 
-### 5.2 Lista completa (gerada automaticamente)
+### 5.2 Complete list (generated)
 
-| Crate | Versão | Licença |
+| Crate | Version | License |
 |---|---|---|
 | accesskit | 0.25.2 | MIT OR Apache-2.0 |
 | accesskit_consumer | 0.39.3 | MIT OR Apache-2.0 |
@@ -412,18 +412,18 @@ Nenhum modelo de IA é embutido no executável. Ao pedir "Baixar modelos básico
 | zstd-safe | 8.5.0 | BSD-3-Clause |
 | zstd-sys | 2.2.1+zstd.1.6.0 | BSD-3-Clause AND BSD-2-Clause |
 
-## 6. Ferramentas e componentes apenas de desenvolvimento (não distribuídos)
+## 6. Development-only tools and components (not distributed)
 
-- **Python 3 + `onnx` + `numpy`** — usados por `tools/gen_demo_model.py` para gerar o modelo de demonstração embutido (`crates/vc-neural/assets/demo/model.onnx`), criado pelo próprio projeto (MIT). As bibliotecas Python não são redistribuídas.
-- **`hound` 3.5.1** (Apache-2.0) — `dev-dependency` do `vc-rvc` (exemplos e testes com WAV).
-- **Dependências de build** (`Cargo.lock`: compiladores de crates, `cc`, `bindgen`, `libloading` etc.) e dependências de outras plataformas (Linux/macOS) não entram no executável do Windows.
-- **Windows SDK / headers do DirectML** — usados apenas na compilação dos bindings; o repositório `microsoft/DirectML` (cabeçalhos e exemplos) é MIT.
-- **Inno Setup** — usado apenas se o instalador for gerado (`installer/`); não faz parte do release portátil.
-- **`git`, GitHub CLI/MCP** — ferramentas de desenvolvimento; não distribuídas.
+- **Python 3 + `onnx` + `numpy`** — used by `tools/gen_demo_model.py` to generate the bundled demo model (`crates/vc-neural/assets/demo/model.onnx`), created by this project (MIT). The Python libraries are not redistributed.
+- **`hound` 3.5.1** (Apache-2.0) — `dev-dependency` of `vc-rvc` (examples and tests with WAV files).
+- **Build dependencies** (`Cargo.lock`: crate compilers, `cc`, `bindgen`, `libloading` etc.) and dependencies for other platforms (Linux/macOS) do not go into the Windows executable.
+- **Windows SDK / DirectML headers** — used only to compile the bindings; the `microsoft/DirectML` repository (headers and samples) is MIT.
+- **Inno Setup** — used only if the installer is built (`installer/`); not part of the portable release.
+- **`git`, GitHub CLI/MCP** — development tools; not distributed.
 
-## 7. Texto de referência da licença MIT
+## 7. MIT license reference text
 
-Aplicável ao VoiceChanger e aos componentes indicados como MIT acima (onde o componente é "MIT OR Apache-2.0", o MIT é a licença escolhida para este aviso; o texto do Apache-2.0 acompanha cada crate):
+Applies to VoiceChanger and to the components marked MIT above (where a component is "MIT OR Apache-2.0", MIT is the license chosen for this notice; the Apache-2.0 text ships with each crate):
 
 ```
 MIT License
@@ -432,7 +432,7 @@ Copyright (c) 2026 CowJuice69 (VoiceChanger)
 Copyright (c) Microsoft Corporation (ONNX Runtime)
 Copyright (c) 2014 John Slegers (emoji-icon-font)
 Copyright (c) 2018 Source Foundry Authors (Hack)
-e demais autores dos crates listados em §5, conforme seus respectivos avisos.
+and the authors of the crates listed in §5, as stated in their respective notices.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -453,6 +453,6 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## 8. Manutenção
+## 8. Maintenance
 
-Ao adicionar, remover ou atualizar dependências ou componentes distribuídos, atualize a lista do §5 e as seções de componentes nativos. As tabelas do §5 podem ser regeneradas cruzando `cargo tree -p vc-app --target x86_64-pc-windows-msvc -e normal --prefix none --format "{p}"` com `cargo metadata --format-version 1`. Dúvidas sobre licenciamento: abra uma issue em https://github.com/CowJuice69/VoiceChanger/issues.
+When adding, removing or updating dependencies or distributed components, update the list in §5 and the native component sections. The tables in §5 can be regenerated by cross-referencing `cargo tree -p vc-app --target x86_64-pc-windows-msvc -e normal --prefix none --format "{p}"` with `cargo metadata --format-version 1`. Licensing questions: open an issue at https://github.com/CowJuice69/VoiceChanger/issues.

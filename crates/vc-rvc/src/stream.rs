@@ -365,12 +365,12 @@ pub fn spawn_rvc_stream(
 ) -> Result<NeuralStream, RvcError> {
     if engine_rate < 8_000 {
         return Err(RvcError::new(format!(
-            "taxa de captura {engine_rate} Hz não suportada pelo RVC"
+            "capture rate {engine_rate} Hz is not supported by RVC"
         )));
     }
     if !options.model_dir.is_dir() {
         return Err(RvcError::new(format!(
-            "pasta do modelo RVC não encontrada: {}",
+            "RVC model folder not found: {}",
             options.model_dir.display()
         )));
     }
@@ -390,7 +390,7 @@ pub fn spawn_rvc_stream(
     let warmup = vec![0.0_f32; plan.window_samples()];
     pipeline
         .convert(&warmup, engine_rate, transpose)
-        .map_err(|err| RvcError::new(format!("falha no aquecimento do pipeline RVC: {err}")))?;
+        .map_err(|err| RvcError::new(format!("RVC pipeline warm-up failed: {err}")))?;
 
     let mut processor = StreamProcessor::new(plan);
     let processor = move |frame: &mut [f32], _stats: &NeuralStats| -> Result<(), NeuralError> {
@@ -674,6 +674,6 @@ mod tests {
             Ok(_) => panic!("pasta inexistente deveria falhar"),
             Err(err) => err,
         };
-        assert!(err.to_string().contains("não encontrada"), "{err}");
+        assert!(err.to_string().contains("not found"), "{err}");
     }
 }

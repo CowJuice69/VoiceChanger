@@ -100,7 +100,7 @@ impl Preset {
     pub fn sanitized(&self) -> Self {
         let mut out = Self::from_dsp(self.name.trim(), &self.to_dsp());
         if out.name.is_empty() {
-            out.name = "Sem nome".to_string();
+            out.name = "Unnamed".to_string();
         }
         out
     }
@@ -121,13 +121,13 @@ impl Preset {
         vec![
             Preset::default(),
             Preset {
-                name: "Agudo".to_string(),
+                name: "High".to_string(),
                 pitch_semitones: 4.0,
                 formant_semitones: 3.0,
                 ..Preset::default()
             },
             Preset {
-                name: "Grave".to_string(),
+                name: "Deep".to_string(),
                 pitch_semitones: -4.0,
                 formant_semitones: -3.0,
                 ..Preset::default()
@@ -140,7 +140,7 @@ impl Preset {
                 ..Preset::default()
             },
             Preset {
-                name: "Monstro".to_string(),
+                name: "Monster".to_string(),
                 pitch_semitones: -7.0,
                 formant_semitones: -7.0,
                 gate_threshold_db: -45.0,
@@ -148,7 +148,7 @@ impl Preset {
                 ..Preset::default()
             },
             Preset {
-                name: "Rádio".to_string(),
+                name: "Radio".to_string(),
                 gate_threshold_db: -30.0,
                 gate_attack_ms: 2.0,
                 gate_release_ms: 40.0,
@@ -160,7 +160,7 @@ impl Preset {
                 ..Preset::default()
             },
             Preset {
-                name: "Robô".to_string(),
+                name: "Robot".to_string(),
                 gate_threshold_db: -40.0,
                 eq_mid_db: 3.0,
                 drive_db: 6.0,
@@ -168,7 +168,7 @@ impl Preset {
                 ..Preset::default()
             },
             Preset {
-                name: "Caverna".to_string(),
+                name: "Cave".to_string(),
                 pitch_semitones: -2.0,
                 formant_semitones: -1.0,
                 gate_threshold_db: -45.0,
@@ -176,7 +176,7 @@ impl Preset {
                 ..Preset::default()
             },
             Preset {
-                name: "Megafone".to_string(),
+                name: "Megaphone".to_string(),
                 gate_threshold_db: -30.0,
                 gate_attack_ms: 1.0,
                 gate_release_ms: 35.0,
@@ -207,8 +207,10 @@ pub struct AppSettings {
     pub rvc_model: Option<String>,
     /// Pitch transposition for the RVC voice (`f0_up_key`), in semitones.
     pub rvc_transpose: f32,
-    /// RVC streaming chunk duration in milliseconds (`None` = default 500 ms).
+    /// RVC streaming chunk duration in milliseconds (`None` = default 300 ms).
     pub rvc_chunk_ms: Option<u32>,
+    /// UI language code (`"en"` or `"pt"`); `None` = English.
+    pub language: Option<String>,
     /// Last parameters in use (keeps manual tweaks across restarts).
     pub current: Preset,
 }
@@ -376,7 +378,7 @@ mod tests {
             Preset::from_json(r#"{"pitch_semitones": 99, "gain_db": 99, "name": "  "}"#).unwrap();
         assert_eq!(parsed.pitch_semitones, 12.0);
         assert_eq!(parsed.gain_db, 12.0);
-        assert_eq!(parsed.name, "Sem nome");
+        assert_eq!(parsed.name, "Unnamed");
     }
 
     #[test]
@@ -416,22 +418,23 @@ mod tests {
         assert_eq!(load_settings(&dir), AppSettings::default());
 
         let settings = AppSettings {
-            selected_preset: Some("Rádio".to_string()),
+            selected_preset: Some("Radio".to_string()),
             monitor: true,
             output_device: Some("CABLE Input (VB-Audio Virtual Cable)".to_string()),
             neural_model: Some("demo".to_string()),
             rvc_model: Some("woman1".to_string()),
             rvc_transpose: 3.0,
             rvc_chunk_ms: Some(500),
+            language: Some("pt".to_string()),
             current: Preset {
-                name: "Rádio".to_string(),
+                name: "Radio".to_string(),
                 drive_db: 9.0,
                 ..Preset::default()
             },
         };
         save_settings(&dir, &settings).unwrap();
         let loaded = load_settings(&dir);
-        assert_eq!(loaded.selected_preset.as_deref(), Some("Rádio"));
+        assert_eq!(loaded.selected_preset.as_deref(), Some("Radio"));
         assert!(loaded.monitor);
         assert_eq!(
             loaded.output_device.as_deref(),
@@ -441,6 +444,7 @@ mod tests {
         assert_eq!(loaded.rvc_model.as_deref(), Some("woman1"));
         assert_eq!(loaded.rvc_transpose, 3.0);
         assert_eq!(loaded.rvc_chunk_ms, Some(500));
+        assert_eq!(loaded.language.as_deref(), Some("pt"));
         assert_eq!(loaded.current.drive_db, 9.0);
 
         let _ = fs::remove_dir_all(&dir);
