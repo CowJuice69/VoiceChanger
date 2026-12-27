@@ -2,7 +2,7 @@
 
 Voice changer open source para **calls e jogos** no Windows: processa o microfone em tempo real, localmente, com baixa latência.
 
-> **Status: Fase 4 — MVP com RVC ONNX em tempo real** (v0.5.0) — DSP completo, presets persistentes, hotkeys globais, microfone virtual via VB-Cable, motor neural ONNX em streaming com **ONNX Runtime + DirectML** e **voz neural real via RVC** (ContentVec + RMVPE + gerador RVC v2) com **contexto à esquerda (300 ms), alinhamento SOLA e overlap-add**, **bloco padrão de 300 ms** (modo qualidade) e botão **"Latência mínima"** (100 ms + DSP neutro, modo turbo), com fallback automático para o DSP.
+> **Status: Fase 4 — pré-lançamento v0.6.0-beta.1 — MVP com RVC ONNX em tempo real e novo visual** — DSP completo, presets persistentes, hotkeys globais, microfone virtual via VB-Cable, motor neural ONNX em streaming com **ONNX Runtime + DirectML** e **voz neural real via RVC** (ContentVec + RMVPE + gerador RVC v2) com **contexto à esquerda (300 ms), alinhamento SOLA e overlap-add**, **bloco padrão de 300 ms** (modo qualidade, ~0,6 s) e botão **"Latência mínima"** (100 ms + DSP neutro, modo turbo, ~0,29 s), com fallback automático para o DSP. Interface redesenhada em cartões (tema escuro, abas com selos, seletor de voz, cartões de saída e botão principal em gradiente).
 
 ## O que já funciona
 
@@ -186,7 +186,7 @@ winget install --id JRSoftware.InnoSetup -e   # se ainda não tiver o Inno Setup
 powershell -ExecutionPolicy Bypass -File installer\build-installer.ps1
 ```
 
-Saída em `dist\VoiceChanger-Setup-0.5.0.exe`. O `iscc.exe` não estava instalado na máquina de desenvolvimento, então o `.iss` ainda não foi compilado/testado aqui.
+Saída em `dist\VoiceChanger-Setup-0.6.0-beta.1.exe`. O `iscc.exe` não está instalado na máquina de desenvolvimento, então o `.iss` ainda não foi compilado/testado aqui; o pré-lançamento distribui o executável portátil (`voicechanger.exe`).
 
 ## Medições na máquina de desenvolvimento (AMD Ryzen + Radeon RX 7600, 32 GB)
 
