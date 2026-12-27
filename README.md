@@ -67,7 +67,7 @@ gerador ONNX: phone, phone_lengths, pitch, pitchf, ds, rnd → audio [1,1,2F*hop
   `license` e `consent` são **obrigatórios** (validados); modelos sem declaração são recusados. **Nenhuma voz é baixada automaticamente** pelo app — só os modelos base genéricos.
 - **Streaming de baixa latência**: bloco padrão de **100 ms** (configurável no app: 100/150/200/250/300/400/500/750/1000 ms) no worker do `vc-neural`, com **overlap-add e lookahead de 20 ms** (crossfade equal-power entre blocos usando amostras reais do bloco seguinte) e uma **folga de segurança de 80 ms** de silêncio antes do primeiro bloco real para absorver jitter de inferência. No DirectML, a inferência média por bloco é ~60 ms (100 ms) a ~70 ms (200 ms). O 1º bloco real é aquecido no carregamento do motor (~3 s).
 - **Latência no modo mínimo** (bloco 100 ms, preset Natural / DSP neutro, DirectML): bloco 100 ms + folga 80 ms + inferência ~60 ms + buffers/dispositivo ~42 ms + callbacks ~5 ms ≈ **~286–290 ms estimados** (o lookahead de 20 ms fica ~20 ms acima do exibido). Com DSP de pitch/formant ativo, some o custo do DSP (~10–31 ms). O piso atual vem de inferência (~60 ms) + folga (80 ms) + chunk (100 ms) + buffers do dispositivo; o caminho só-DSP continua em ~0–31 ms.
-- **UI**: seção **"Voz neural real (RVC ONNX + DirectML)"** com status/download dos modelos base (barra de progresso ~740 MB), seletor de vozes, slider `Transpose (f0_up_key)` (-12..+12 st), seletor de **tamanho do bloco** (100–1000 ms; padrão 100 ms), botão **"Latência mínima"** (bloco 100 ms + preset Natural / DSP neutro), aviso quando o DSP atual adiciona latência, dados do modelo e status em tempo real (blocos convertidos, inferência média por bloco, underruns, fallback com motivo/erro). O total estimado na seção de medidores agora inclui a **inferência média** além de bloco + folga.
+- **UI**: tela inicial em 2 passos + botão grande **Ligar/Desligar**; o botão **"Latência mínima"** (bloco 100 ms + preset Natural / DSP neutro) fica dentro de "Ajustes da voz (IA)" e um aviso aparece quando o DSP atual adiciona latência.
 - **Transpose**: comprovado offline — com `transpose +12`, a razão mediana de f0 saída/entrada foi **1,96** (≈ uma oitava); com `transpose 0`, **0,99**.
 - **Exemplos CLI** (`crates/vc-rvc/examples/`):
   - `convert_wav` — converte um WAV offline e mostra tempos/RMS;
@@ -77,9 +77,12 @@ gerador ONNX: phone, phone_lengths, pitch, pitchf, ds, rnd → audio [1,1,2F*hop
 
 ### App desktop (egui/eframe) e demais recursos
 
-- Iniciar/parar motor, **saída do app** selecionável (padrão do sistema ou dispositivo específico, ex.: `CABLE Input`), ativar/desativar saída, medidor de pico.
-- **Latência detalhada**: callbacks, DSP estimado, neural/RVC estimado, timestamps dos dispositivos e total estimado (sem hardware).
-- **VB-Cable**: detecção de `CABLE Input`/`CABLE Output`, instalação guiada pelo instalador oficial da VB-Audio (pacote oficial embutido AS IS), botão "Usar VB-Cable como saída", checklist de onboarding e atribuição (www.vb-cable.com, donationware, link para doar).
+- **Tela inicial amigável (fluxo em 2 passos)**:
+  1. **"Escolha como sua voz vai soar"** — abas **Efeitos de voz (rápido)** (presets em botões; ajustes avançados de DSP e "Meus presets" recolhidos) e **Voz real (IA)** (download dos modelos básicos com progresso, seletor de voz, "Ajustes da voz (IA)" com transpose/bloco/"Latência mínima" e detalhes técnicos recolhidos).
+  2. **"Escolha para onde o som vai"** — **"Ouvir no meu fone ou alto-falante"** ou **"Usar como microfone no Discord, OBS ou jogos"** (com instalação guiada do VB-Cable em um clique e a instrução do `CABLE Output`).
+  - **Botão grande "Ligar VoiceChanger" / "Desligar"**, que sempre ativa a saída ao ligar, e status em linguagem simples ("Voz IA ativa", "A voz IA caiu para os efeitos: …").
+  - **"Avançado e diagnóstico"** (recolhido): escolha manual de dispositivo de saída, checkbox de saída, dispositivos/taxas em uso, medidores (callbacks, DSP, neural/RVC, timestamps, total estimado com inferência, pico, xruns), modelo neural de teste (demo) e atalhos/pasta de dados.
+- **VB-Cable**: detecção de `CABLE Input`/`CABLE Output`, instalação guiada pelo instalador oficial da VB-Audio (pacote oficial embutido AS IS), instruções de onboarding e atribuição (www.vb-cable.com, donationware, link para doar).
 - **Presets**: 9 embutidos + salvar ajuste atual com nome, sobrescrever, excluir, restaurar padrões.
 - **Persistência** em `%APPDATA%\VoiceChanger\` (ou em `VOICECHANGER_DATA_DIR` se definido): `presets.json`, `settings.json` (preset, parâmetros, monitor, saída, modelo neural, voz RVC, transpose), `models/`.
 - **Hotkeys globais**: `Ctrl+Alt+1…8` = presets; `Ctrl+Alt+M` = ativar/desativar saída.
@@ -135,11 +138,11 @@ cargo run -q -p vc-rvc --example bench_chunks --release -- "test-assets\rvc-test
 
 ### Usar a voz RVC pelo app
 
-1. Abra o app e clique em **Baixar modelos base (~740 MB)** na seção **Voz neural real (RVC)** — o download é verificado por SHA-256 e gravado em `%APPDATA%\VoiceChanger\models\_base\`.
-2. Coloque uma voz RVC em `%APPDATA%\VoiceChanger\models\rvc\<id>\` com `rvc.json` + o ONNX do gerador (ex.: modelo treinado com a sua voz; para teste local, veja a nota sobre o modelo `woman_1` abaixo). Clique em **Reescanear vozes**.
-3. Na seção, selecione a voz no combo **Voz RVC** e ajuste o **Transpose** se quiser mudar o tom.
-4. Clique em **Iniciar motor**. O pipeline (ContentVec + RMVPE + gerador) carrega e aquece (~4–7 s na primeira vez), depois processa em blocos de 0,5 s com DirectML; se algo falhar, o app mostra **Fallback para o DSP / Fallback automático ativo** e o áudio segue com o DSP.
-5. Para usar em call/jogo, roteie a saída para o VB-Cable como descrito abaixo.
+1. Abra o app, vá na aba **Voz real (IA)** (passo 1) e clique em **Baixar modelos básicos (~740 MB)** — o download é verificado por SHA-256 e gravado em `%APPDATA%\VoiceChanger\models\_base\`.
+2. Coloque uma voz RVC em `%APPDATA%\VoiceChanger\models\rvc\<id>\` com `rvc.json` + o ONNX do gerador (o botão **Abrir pasta** mostra o caminho; depois clique em **Atualizar**). Use só vozes próprias/consentidas (veja a nota sobre o modelo `woman_1` abaixo).
+3. Selecione a voz em **Voz**. Em **Ajustes da voz (IA)** ficam o **Tom (transpose)**, o **Bloco de processamento** (padrão 100 ms) e o botão **Latência mínima**.
+4. No passo 2 escolha **Ouvir no meu fone/alto-falante** (para testar) ou **Usar como microfone…** e clique no botão verde **Ligar VoiceChanger** (~5–8 s para carregar e aquecer o RVC na primeira vez). O app mostra "✓ Voz IA ativa" com as estatísticas; se algo falhar, mostra "A voz IA caiu para os efeitos: …" e o áudio segue com os efeitos de voz.
+5. Para usar em call/jogo, escolha a opção de microfone virtual (VB-Cable) como descrito abaixo.
 
 ### Usar como microfone virtual (ex.: Discord)
 
