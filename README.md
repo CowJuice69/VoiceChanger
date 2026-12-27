@@ -4,6 +4,8 @@ Voice changer open source para **calls e jogos** no Windows: processa o microfon
 
 > **Status: Fase 4 — pré-lançamento v0.6.0-beta.1 — MVP com RVC ONNX em tempo real e novo visual** — DSP completo, presets persistentes, hotkeys globais, microfone virtual via VB-Cable, motor neural ONNX em streaming com **ONNX Runtime + DirectML** e **voz neural real via RVC** (ContentVec + RMVPE + gerador RVC v2) com **contexto à esquerda (300 ms), alinhamento SOLA e overlap-add**, **bloco padrão de 300 ms** (modo qualidade, ~0,6 s) e botão **"Latência mínima"** (100 ms + DSP neutro, modo turbo, ~0,29 s), com fallback automático para o DSP. Interface redesenhada em cartões (tema escuro, abas com selos, seletor de voz, cartões de saída e botão principal em gradiente).
 
+> ⚠️ **O VB-Cable é necessário para usar como microfone** (Discord, OBS, jogos). Ele é gratuito (donationware da VB-Audio) e o pacote oficial já vem embutido no executável: no passo 2 da tela inicial, abaixo do cartão **"Usar como microfone no Discord, OBS ou jogos"**, clique em **Instalar microfone virtual (VB-Cable)** — abre o instalador oficial da VB-Audio; conclua a janela e reinicie o PC se o `CABLE Output` não aparecer. Sem o VB-Cable o app funciona apenas em **"Ouvir no meu fone ou alto-falante"** (efeitos de voz e IA continuam funcionando) e o cabeçalho mostra **"⚠ VB-Cable não instalado"**. O pré-lançamento distribui só o executável portátil (sem instalador Inno Setup).
+
 ## O que já funciona
 
 ### Cadeia de processamento (mono, em tempo real)
@@ -164,12 +166,12 @@ cargo run -q -p vc-rvc --example compare_stream --release -- "test-assets\rvc-te
 4. No passo 2 escolha **Ouvir no meu fone/alto-falante** (para testar) ou **Usar como microfone…** e clique no botão verde **Ligar VoiceChanger** (~5–8 s para carregar e aquecer o RVC na primeira vez). O app mostra "✓ Voz IA ativa" com as estatísticas; se algo falhar, mostra "A voz IA caiu para os efeitos: …" e o áudio segue com os efeitos de voz.
 5. Para usar em call/jogo, escolha a opção de microfone virtual (VB-Cable) como descrito abaixo.
 
-### Usar como microfone virtual (ex.: Discord)
+### Usar como microfone virtual (ex.: Discord) — requer VB-Cable
 
-1. Na seção **Microfone virtual (VB-Cable)**, clique em **Instalar VB-Cable** (se ainda não tiver) e conclua o instalador oficial da VB-Audio; reinicie o PC se os endpoints não aparecerem.
-2. Clique em **Usar VB-Cable como saída** (o app seleciona `CABLE Input` e inicia o motor).
-3. No Discord: Configurações → Voz e vídeo → Dispositivo de entrada → `CABLE Output (VB-Audio Virtual Cable)`.
-4. Escolha o preset e/ou a voz RVC. Se a inferência falhar ou não acompanhar o tempo real, o app cai para o DSP automaticamente e mostra o motivo.
+1. **Instale o VB-Cable pelo app**: na tela inicial, passo 2, o cartão **"Usar como microfone no Discord, OBS ou jogos"** fica desabilitado com o aviso **"⚠ Requer o VB-Cable (grátis)"** e, logo abaixo, aparece o painel âmbar **"Para usar como microfone, instale o VB-Cable (grátis) — é obrigatório"** com o botão **Instalar microfone virtual (VB-Cable)**. O pacote oficial da VB-Audio já vem embutido no executável; conclua a janela do instalador e **reinicie o PC** se o `CABLE Output` não aparecer depois. No cabeçalho, **"⚠ VB-Cable não instalado"** vira **"✓ VB-Cable instalado"** quando os dois endpoints existem.
+2. Com o VB-Cable instalado, o cartão fica selecionável; ao escolhê-lo o app envia o áudio para o **`CABLE Input`** e a faixa verde **"✓ Microfone virtual pronto"** mostra as instruções.
+3. No Discord: Configurações → Voz e vídeo → Dispositivo de entrada → `CABLE Output (VB-Audio Virtual Cable)`. Desative "Ajustes de voz" do Discord para ouvir o efeito puro.
+4. Escolha o preset e/ou a voz RVC e clique em **Ligar VoiceChanger**. Se a inferência falhar ou não acompanhar o tempo real, o app cai para o DSP automaticamente e mostra o motivo.
 
 ### Problemas comuns
 

@@ -1552,8 +1552,17 @@ impl VoiceChangerApp {
                                 ui_kit::accent_alpha(26),
                                 ui_kit::accent_alpha(80),
                             );
-                            ui.add_space(3.0);
+                        } else {
+                            // Sem VB-Cable o app só toca no fone: avisa logo no cabeçalho.
+                            ui_kit::pill(
+                                ui,
+                                "⚠ VB-Cable não instalado",
+                                egui::Color32::from_rgb(240, 196, 110),
+                                egui::Color32::from_rgba_unmultiplied(240, 182, 74, 26),
+                                egui::Color32::from_rgba_unmultiplied(240, 182, 74, 90),
+                            );
                         }
+                        ui.add_space(3.0);
                         let running = self.engine.is_some();
                         ui_kit::status_pill(
                             ui,
@@ -1605,8 +1614,15 @@ impl VoiceChangerApp {
             mic_desc.append("CABLE Output", 0.0, text_strong.clone());
             mic_desc.append(".", 0.0, text_plain.clone());
         } else {
+            // O cartão fica desabilitado, mas o usuário precisa saber exatamente
+            // o que falta para usá-lo como microfone.
             mic_desc.append(
-                "Instale o microfone virtual gratuito (VB-Cable) para usar esta opção.",
+                "⚠ Requer o VB-Cable (grátis)",
+                0.0,
+                ui_kit::fmt(ui_kit::semibold(12.0), egui::Color32::from_rgb(240, 190, 96)),
+            );
+            mic_desc.append(
+                " — instale no botão abaixo para usar como microfone.",
                 0.0,
                 text_plain.clone(),
             );
@@ -1677,9 +1693,11 @@ impl VoiceChangerApp {
             ui_kit::warn_panel().show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.label(
-                    egui::RichText::new("Quer usar como microfone? Instale o VB-Cable (grátis)")
-                        .font(ui_kit::semibold(13.0))
-                        .color(egui::Color32::from_rgb(236, 192, 98)),
+                    egui::RichText::new(
+                        "Para usar como microfone, instale o VB-Cable (grátis) — é obrigatório",
+                    )
+                    .font(ui_kit::semibold(13.0))
+                    .color(egui::Color32::from_rgb(236, 192, 98)),
                 );
                 ui.add_space(4.0);
                 if self.cable_installing {
