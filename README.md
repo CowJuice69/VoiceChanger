@@ -8,7 +8,7 @@
 [![Version](https://img.shields.io/badge/version-0.6.0--beta.1-38d886?style=for-the-badge)](https://github.com/CowJuice69/VoiceChanger/releases)
 [![Windows 10/11](https://img.shields.io/badge/Windows-10%20%7C%2011-2f81f7?style=for-the-badge&logo=windows11&logoColor=white)](#)
 [![No account, no cloud](https://img.shields.io/badge/no%20account%20%C2%B7%20no%20cloud-100%25%20local-2f81f7?style=for-the-badge)](#)
-[![Ko-fi](https://img.shields.io/badge/Ko--fi-buy%20me%20a%20coffee-ff5e5b?style=for-the-badge&logo=kofi&logoColor=white)](https://ko-fi.com/cowjuice69)
+[![Support me on Ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/cowjuice69)
 
 <img src="docs/screenshots/home.png" alt="VoiceChanger home screen" width="540">
 
