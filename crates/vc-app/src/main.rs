@@ -7,6 +7,7 @@
 mod converter;
 mod i18n;
 mod ui_kit;
+mod updater;
 
 use i18n::Lang;
 use std::path::{Path, PathBuf};
@@ -212,11 +213,50 @@ impl ConverterUi {
     }
 }
 
+/// State of the in-app updater (GitHub Releases).
+struct UpdateUi {
+    checking: bool,
+    /// Whether the current check was requested from the "Check for updates" button.
+    manual_check: bool,
+    check_rx: Option<Receiver<Result<Option<updater::UpdateInfo>, String>>>,
+    /// Newer release found (drives the update banner).
+    available: Option<updater::UpdateInfo>,
+    /// The user hid the banner for this session.
+    dismissed: bool,
+    downloading: bool,
+    download_progress: Arc<Mutex<(u64, u64)>>,
+    download_rx: Option<Receiver<Result<PathBuf, String>>>,
+    /// Downloaded update waiting for the restart.
+    downloaded: Option<(updater::UpdateInfo, PathBuf)>,
+    error: Option<String>,
+    /// Non-error feedback (e.g. "You are up to date").
+    info: Option<String>,
+}
+
+impl UpdateUi {
+    fn new() -> Self {
+        Self {
+            checking: false,
+            manual_check: false,
+            check_rx: None,
+            available: None,
+            dismissed: false,
+            downloading: false,
+            download_progress: Arc::new(Mutex::new((0, 0))),
+            download_rx: None,
+            downloaded: None,
+            error: None,
+            info: None,
+        }
+    }
+}
+
 struct VoiceChangerApp {
     shared: Arc<SharedAudio>,
     /// Which tab of the Step 1 card is open (Effects, Real voice (AI), Converter).
     voice_tab: VoiceTab,
     conv: ConverterUi,
+    update: UpdateUi,
     engine: Option<AudioEngine>,
     /// Pending background engine start (RVC model loading takes several
     /// seconds; it must never block the UI thread).
@@ -273,6 +313,8 @@ struct VoiceChangerApp {
 
 impl VoiceChangerApp {
     fn new() -> Self {
+        // Remove the previous executable left behind by an in-app update.
+        updater::cleanup_old_exe();
         let data_dir = default_data_dir();
         let presets = load_presets(&data_dir);
         let settings = load_settings(&data_dir);
@@ -394,6 +436,7 @@ impl VoiceChangerApp {
             shared,
             voice_tab,
             conv,
+            update: UpdateUi::new(),
             engine: None,
             engine_start_rx: None,
             engine_request: 0,
@@ -449,6 +492,8 @@ impl VoiceChangerApp {
                     .to_string(),
             );
         }
+        // Silent update check at startup (one GitHub API request).
+        app.start_update_check(false);
         app
     }
 
@@ -1638,6 +1683,273 @@ impl VoiceChangerApp {
             let status = status.clone();
             ui_kit::check_line(ui, &status, ui_kit::ACCENT_TEXT);
         }
+    }
+
+    // ----- in-app updater -------------------------------------------------
+
+    fn start_update_check(&mut self, manual: bool) {
+        if self.update.checking || self.update.downloading {
+            return;
+        }
+        self.update.checking = true;
+        self.update.manual_check = manual;
+        if manual {
+            self.update.info = None;
+            self.update.error = None;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.update.check_rx = Some(rx);
+        let _ = std::thread::Builder::new()
+            .name("vc-update-check".to_string())
+            .spawn(move || {
+                let _ = tx.send(updater::check_for_update());
+            });
+    }
+
+    fn start_update_download(&mut self) {
+        if self.update.downloading || self.update.checking {
+            return;
+        }
+        let Some(info) = self.update.available.clone() else {
+            return;
+        };
+        self.update.downloading = true;
+        self.update.dismissed = false;
+        self.update.error = None;
+        self.update.info = None;
+        if let Ok(mut progress) = self.update.download_progress.lock() {
+            *progress = (0, info.size);
+        }
+        let (tx, rx) = mpsc::channel();
+        self.update.download_rx = Some(rx);
+        let data_dir = self.data_dir.clone();
+        let progress = self.update.download_progress.clone();
+        let _ = std::thread::Builder::new()
+            .name("vc-update-download".to_string())
+            .spawn(move || {
+                let result = updater::download_update(&info, &data_dir, &mut |done, total| {
+                    if let Ok(mut slot) = progress.lock() {
+                        *slot = (done, total);
+                    }
+                });
+                let _ = tx.send(result);
+            });
+    }
+
+    /// Replaces the running executable and starts the new version; on success
+    /// this process exits immediately.
+    fn install_downloaded_update(&mut self) {
+        let Some((_, path)) = self.update.downloaded.clone() else {
+            return;
+        };
+        self.persist_settings();
+        match updater::install_update(&path) {
+            Ok(()) => std::process::exit(0),
+            Err(err) => {
+                self.update.error = Some(err);
+            }
+        }
+    }
+
+    fn poll_update(&mut self) {
+        if let Some(rx) = self.update.check_rx.take() {
+            match rx.try_recv() {
+                Ok(result) => {
+                    self.update.checking = false;
+                    let manual = self.update.manual_check;
+                    self.update.manual_check = false;
+                    let l = self.lang;
+                    match result {
+                        Ok(Some(info)) => {
+                            self.update.available = Some(info);
+                            self.update.dismissed = false;
+                            self.update.error = None;
+                            self.update.info = None;
+                        }
+                        Ok(None) => {
+                            self.update.available = None;
+                            self.update.downloaded = None;
+                            self.update.error = None;
+                            if manual {
+                                let current = updater::CURRENT_VERSION;
+                                self.update.info = Some(lf!(
+                                    l,
+                                    "You are up to date (v{current}).",
+                                    "Está atualizado (v{current})."
+                                ));
+                            }
+                        }
+                        Err(err) => {
+                            self.update.error = if manual { Some(err) } else { None };
+                        }
+                    }
+                }
+                Err(TryRecvError::Empty) => self.update.check_rx = Some(rx),
+                Err(TryRecvError::Disconnected) => {
+                    self.update.checking = false;
+                    if self.update.manual_check {
+                        self.update.error = Some(
+                            lt!(
+                                self.lang,
+                                "The update check stopped unexpectedly.",
+                                "A verificação de atualizações parou inesperadamente."
+                            )
+                            .to_string(),
+                        );
+                    }
+                    self.update.manual_check = false;
+                }
+            }
+        }
+        if let Some(rx) = self.update.download_rx.take() {
+            match rx.try_recv() {
+                Ok(result) => {
+                    self.update.downloading = false;
+                    match result {
+                        Ok(path) => {
+                            if let Some(info) = self.update.available.clone() {
+                                self.update.downloaded = Some((info, path));
+                            }
+                            self.update.error = None;
+                        }
+                        Err(err) => self.update.error = Some(err),
+                    }
+                }
+                Err(TryRecvError::Empty) => self.update.download_rx = Some(rx),
+                Err(TryRecvError::Disconnected) => {
+                    self.update.downloading = false;
+                    self.update.error = Some(
+                        lt!(
+                            self.lang,
+                            "The update download stopped unexpectedly.",
+                            "O download da atualização parou inesperadamente."
+                        )
+                        .to_string(),
+                    );
+                }
+            }
+        }
+    }
+
+    fn ui_update_banner(&mut self, ui: &mut egui::Ui) {
+        let l = self.lang;
+        let Some(info) = self.update.available.clone() else {
+            return;
+        };
+        if self.update.dismissed && !self.update.downloading && self.update.downloaded.is_none() {
+            return;
+        }
+        let new_version = info.version_label().to_string();
+        let current = updater::CURRENT_VERSION;
+        let page_url = info.page_url.clone();
+        ui.add_space(8.0);
+        ui_kit::soft_panel().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    egui::RichText::new(lf!(
+                        l,
+                        "Update available: v{new_version} (you have v{current})",
+                        "Atualização disponível: v{new_version} (tens v{current})"
+                    ))
+                    .font(ui_kit::semibold(13.0))
+                    .color(ui_kit::TEXT),
+                );
+                ui.hyperlink_to(
+                    lt!(l, "Release notes", "Notas do release"),
+                    page_url.clone(),
+                );
+            });
+            ui.add_space(4.0);
+            if self.update.downloaded.is_some() {
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .button(
+                            egui::RichText::new(lt!(
+                                l,
+                                "Restart now to update",
+                                "Reiniciar para atualizar"
+                            ))
+                            .font(ui_kit::semibold(13.0)),
+                        )
+                        .clicked()
+                    {
+                        self.install_downloaded_update();
+                    }
+                    ui_kit::hint_text(
+                        ui,
+                        lt!(
+                            l,
+                            "The new version is downloaded and verified. The app restarts to finish the update.",
+                            "A nova versão está descarregada e verificada. A app reinicia para concluir a atualização."
+                        ),
+                    );
+                });
+            } else if self.update.downloading {
+                let (done, total) = self
+                    .update
+                    .download_progress
+                    .lock()
+                    .map(|guard| *guard)
+                    .unwrap_or((0, 0));
+                let fraction = if total > 0 {
+                    (done as f32 / total as f32).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let done_mb = format!("{:.0}", done as f64 / 1_000_000.0);
+                let total_mb = format!("{:.0}", total as f64 / 1_000_000.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spinner();
+                    ui_kit::hint_text(
+                        ui,
+                        &lf!(
+                            l,
+                            "Downloading the update… {done_mb} / {total_mb} MB",
+                            "Baixando a atualização… {done_mb} / {total_mb} MB"
+                        ),
+                    );
+                });
+                ui.add(egui::ProgressBar::new(fraction));
+            } else {
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .button(
+                            egui::RichText::new(lt!(l, "Download and install", "Baixar e instalar"))
+                                .font(ui_kit::semibold(13.0)),
+                        )
+                        .clicked()
+                    {
+                        self.start_update_download();
+                    }
+                    if ui
+                        .add_enabled(
+                            !self.update.checking,
+                            egui::Button::new(lt!(l, "Later", "Depois")),
+                        )
+                        .clicked()
+                    {
+                        self.update.dismissed = true;
+                    }
+                    ui_kit::hint_text(
+                        ui,
+                        lt!(
+                            l,
+                            "Downloads the new .exe, checks its SHA-256 and restarts the app.",
+                            "Descarrega o novo .exe, verifica o SHA-256 e reinicia a app."
+                        ),
+                    );
+                });
+            }
+            if let Some(err) = self.update.error.clone() {
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(err)
+                        .font(ui_kit::semibold(12.0))
+                        .color(egui::Color32::from_rgb(240, 190, 96)),
+                );
+            }
+        });
     }
 
     fn ui_effects_tab(&mut self, ui: &mut egui::Ui) {
@@ -3502,6 +3814,56 @@ impl VoiceChangerApp {
             ),
         );
         ui.add_space(6.0);
+        let current = updater::CURRENT_VERSION;
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                egui::RichText::new(lf!(l, "Version {current}", "Versão {current}"))
+                    .font(ui_kit::semibold(12.5))
+                    .color(ui_kit::TEXT),
+            );
+            let can_check = !self.update.checking && !self.update.downloading;
+            if ui
+                .add_enabled(
+                    can_check,
+                    egui::Button::new(lt!(l, "Check for updates", "Procurar atualizações")),
+                )
+                .clicked()
+            {
+                self.start_update_check(true);
+            }
+            if self.update.checking {
+                ui.spinner();
+                ui_kit::hint_text(ui, lt!(l, "Checking…", "A verificar…"));
+            } else if let Some(err) = self.update.error.clone() {
+                ui_kit::hint_text(
+                    ui,
+                    &lf!(l, "Update failed: {err}", "Falha na atualização: {err}"),
+                );
+            } else if let Some(info) = self.update.available.clone() {
+                let v = info.version_label().to_string();
+                if self.update.downloaded.is_some() {
+                    if ui
+                        .button(lf!(
+                            l,
+                            "Restart to update to v{v}",
+                            "Reiniciar para atualizar para v{v}"
+                        ))
+                        .clicked()
+                    {
+                        self.install_downloaded_update();
+                    }
+                } else if self.update.downloading {
+                    ui.spinner();
+                    ui_kit::hint_text(ui, lt!(l, "Downloading update…", "Baixando atualização…"));
+                } else if ui.button(lf!(l, "Download v{v}", "Baixar v{v}")).clicked() {
+                    self.update.dismissed = false;
+                    self.start_update_download();
+                }
+            } else if let Some(info) = self.update.info.clone() {
+                ui_kit::check_line(ui, &info, ui_kit::ACCENT_TEXT);
+            }
+        });
+        ui.add_space(6.0);
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new("♥").color(egui::Color32::from_rgb(240, 110, 110)));
             ui.hyperlink_to(
@@ -3657,6 +4019,7 @@ impl eframe::App for VoiceChangerApp {
         self.poll_base_download();
         self.poll_engine_start();
         self.poll_converter();
+        self.poll_update();
         let dropped: Vec<PathBuf> = ui.ctx().input(|i| {
             i.raw
                 .dropped_files
@@ -3693,6 +4056,7 @@ impl eframe::App for VoiceChangerApp {
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         self.ui_header(ui);
+                        self.ui_update_banner(ui);
                         egui::Frame::new()
                             .inner_margin(egui::Margin {
                                 left: 26,

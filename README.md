@@ -5,7 +5,7 @@
 ### Change your voice in calls, games and recordings — free, open source and 100% on your PC
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-38d886?style=for-the-badge)](LICENSE)
-[![Version](https://img.shields.io/badge/version-0.6.0--beta.1-38d886?style=for-the-badge)](https://github.com/CowJuice69/VoiceChanger/releases)
+[![Version](https://img.shields.io/badge/version-0.7.0--beta.1-38d886?style=for-the-badge)](https://github.com/CowJuice69/VoiceChanger/releases)
 [![Windows 10/11](https://img.shields.io/badge/Windows-10%20%7C%2011-2f81f7?style=for-the-badge&logo=windows11&logoColor=white)](#)
 [![No account, no cloud](https://img.shields.io/badge/no%20account%20%C2%B7%20no%20cloud-100%25%20local-2f81f7?style=for-the-badge)](#)
 [![Support me on Ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/cowjuice69)
@@ -81,6 +81,7 @@ Example `rvc.json` (`license` and `consent` are mandatory):
 ## ❓ FAQ
 
 - **Does it need internet?** Only to download the base AI models (~740 MB) and, if you convert `.pth` voices, the converter pack (~212 MB). Effects and installed voices run offline.
+- **How do I update?** The app checks GitHub at startup; when a newer release exists an **Update available** banner appears — click **Download and install**, then **Restart now to update** (the new exe is downloaded, SHA-256 verified and the app relaunches itself). You can also use *Advanced & diagnostics → Check for updates* or download the exe from Releases.
 - **Do I need a powerful GPU?** No. Effects run on any PC; AI uses DirectML automatically and falls back to the CPU.
 - **Why is the AI voice delayed?** It needs ~300 ms of audio context to stay stable, plus inference and device buffers. For competitive games, use the voice effects (almost no delay).
 - **Where are my settings and voices?** In `%APPDATA%\VoiceChanger\` (`settings.json`, `presets.json`, `models\`). Nothing is sent to any server.

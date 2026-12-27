@@ -3,7 +3,7 @@
 Architecture, streaming internals, measurements, limitations and roadmap. For the user guide, screenshots and quick start, see the [README](../README.md).
 
 
-> **Status: Phase 4 — pre-release v0.6.0-beta.1 — real-time RVC ONNX MVP with a new look** — complete DSP, persistent presets, global hotkeys, virtual microphone via VB-Cable, ONNX neural engine streaming with **ONNX Runtime + DirectML** and **real neural voice via RVC** (ContentVec + RMVPE + RVC v2 generator) with **300 ms left context, SOLA alignment and overlap-add**, **default 300 ms block** (quality mode, ~0.6 s) and a **"Minimum latency"** button (100 ms + neutral DSP, turbo mode, ~0.29 s), with automatic fallback to DSP. Redesigned card-based interface (dark theme, tab badges, voice selector, output cards and gradient primary button).
+> **Status: Phase 4 — pre-release v0.7.0-beta.1 — real-time RVC ONNX MVP with a new look** — complete DSP, persistent presets, global hotkeys, virtual microphone via VB-Cable, ONNX neural engine streaming with **ONNX Runtime + DirectML** and **real neural voice via RVC** (ContentVec + RMVPE + RVC v2 generator) with **300 ms left context, SOLA alignment and overlap-add**, **default 300 ms block** (quality mode, ~0.6 s) and a **"Minimum latency"** button (100 ms + neutral DSP, turbo mode, ~0.29 s), with automatic fallback to DSP. Redesigned card-based interface (dark theme, tab badges, voice selector, output cards and gradient primary button).
 
 ## How it works inside
 
@@ -80,6 +80,7 @@ generator ONNX: phone, phone_lengths, pitch, pitchf, ds, rnd → audio [1,1,2F*h
   - **Step 2 "Choose where the sound goes"**: two radio cards with icons (headphones/microphone) — **"Listen on my headphones or speakers"** (shows the real target: explicit choice, Windows default, or the first real speaker when the default is `CABLE Input`; never the virtual cable) and **"Use as a microphone in Discord, OBS or games"** (shows "✓ VB-Cable installed" or, when missing, the disabled card with "⚠ Requires VB-Cable (free)" and the amber panel "To use it as a microphone, install VB-Cable (free) — it is required" with the guided install button). Selecting the virtual microphone shows the green "Virtual microphone ready" strip with `CABLE Output` instructions.
   - **Primary button** in a green gradient (or red "Turn Off VoiceChanger" while running) with a power icon, and a status line below: "All set · DirectML (GPU) · estimated latency ~0.56 s · AI takes ~5 s to load" (the estimate follows the chosen block; in Effects it shows the DSP latency) or, while running, "Capturing … playing on …".
   - **Converter tab** (third tab of Step 1): choose or drag & drop a `.pth` model (RVC v2 with f0, 40 or 48 kHz) — downloads the one-time converter pack (~212 MB) if needed, converts in the background and installs the voice — or install an `.onnx` generator directly (40/48 kHz, no pack needed). New voices are selected automatically in Real voice (AI).
+- **In-app updates**: at startup (one GitHub API request, silent) the app checks the releases and, if a newer version exists, shows an **Update available: vX (you have vY)** banner with *Release notes* / *Download and install* / *Later* (then *Restart now to update*). *Advanced & diagnostics* shows the current version and a *Check for updates* button, with the update state/errors.
 - **Footer**: **"▸ Advanced & diagnostics — devices, latency, tests"** expands a card with output device, output checkbox, measurements (`ui_meters`), neural test model, hotkeys and data folder; shortcuts highlighted on the right. Responsive layout (minimum 660×720; cards and text adapt).
   - **Language**: English by default, with an **EN | PT** toggle in the footer (Brazilian Portuguese); the choice is stored as `"language"` in `settings.json`. Built-in preset names are localized too (e.g. "Monster" / "Monstro"); notifications from lower-level components (devices, model loading) are in English.
   - States verified by screenshots: idle AI tab, voice and block menus open, Effects tab, virtual microphone selected, advanced expanded, **running with RVC** (green status, blocks converted, "Turn Off" CTA), narrow window, the **no-VB-Cable** state (amber pill, disabled microphone card and install panel) and the Portuguese toggle.
@@ -99,7 +100,7 @@ crates/
   vc-ort/      ONNX Runtime (ort 2.0): DirectML/CPU sessions and multi-input/output wrapper
   vc-neural/   ONNX streaming, worker, fallback, built-in demo — 11 tests
   vc-rvc/      RVC ONNX: ContentVec, RMVPE (mel + decode), generator, streaming with context + SOLA + overlap-add, live transpose handle, silence bypass, downloader — 24 tests (1 network test ignored)
-  vc-app/      egui/eframe binary (main.rs + ui_kit.rs: theme/fonts/painted widgets + i18n.rs: EN/PT + converter.rs: Converter tab and converter pack) — 9 tests (1 ignored pack-download network test)
+  vc-app/      egui/eframe binary (main.rs + ui_kit.rs: theme/fonts/painted widgets + i18n.rs: EN/PT + converter.rs: Converter tab and converter pack + updater.rs: in-app updates) — 14 tests (2 ignored network tests: pack download and GitHub releases API)
 docs/screenshots/  real app screenshots used in this README
 tools/gen_demo_model.py   demo neural model generator (Python + onnx + numpy)
 tools/converter/          converter pack sources: convert_pth.py + RVC exporter modules (MIT)
@@ -118,7 +119,7 @@ Requires stable Rust (tested with 1.100) and the MSVC toolchain on Windows.
 cargo run -p vc-app --release
 
 # tests (unit and light integration; does not use the large models)
-# current total: 83 tests passing (2 network tests are ignored by default)
+# current total: 88 tests passing (3 network tests are ignored by default)
 cargo test -p vc-dsp -p vc-presets -p vc-audio -p vc-cable -p vc-neural -p vc-rvc -p vc-app
 
 # network test ignored by default (downloads a small file from Hugging Face and validates SHA-256)
@@ -126,6 +127,9 @@ cargo test -p vc-rvc -- --ignored download_verified_live_small_file
 
 # converter pack download test (ignored by default; downloads the ~212 MB zip from the GitHub release)
 cargo test -p vc-app -- --ignored downloads_and_extracts_pack_from_release
+
+# updater API test (ignored by default; queries the GitHub releases of the project)
+cargo test -p vc-app -- --ignored github_releases_endpoint_parses
 
 # compare backends on the demo model (tract / ORT CPU / DirectML / auto)
 cargo run -q -p vc-neural --example probe_backend --release
@@ -147,12 +151,23 @@ cargo run -q -p vc-rvc --example bench_chunks --release -- "test-assets\rvc-test
 cargo run -q -p vc-rvc --example compare_stream --release -- "test-assets\rvc-test\pack_woman1" "test-assets\rvc-test" "test-assets\speech.wav" --chunk-ms 300 --backend directml
 ```
 
+### In-app updater (portable exe)
+
+`crates/vc-app/src/updater.rs` implements self-updates for the portable Windows build:
+
+1. **Check** — `GET https://api.github.com/repos/CowJuice69/VoiceChanger/releases?per_page=20` (User-Agent `VoiceChanger/<version>`, `Accept: application/vnd.github+json`; unauthenticated limit is 60 requests/hour per IP and the app makes one silent request per launch, plus manual checks). Drafts are ignored, pre-releases are included, tags are parsed with the `semver` crate and the newest version greater than `CURRENT_VERSION` (`env!("CARGO_PKG_VERSION")`) wins. The asset `VoiceChanger-<version>-windows-x64.exe` (fallback: first `VoiceChanger-*.exe` that is not a Setup/converter file) provides `browser_download_url`, size and the GitHub `digest` (`sha256:<hex>`).
+2. **Download** — the new exe is streamed to `%APPDATA%\VoiceChanger\update\` (`<name>.part` then rename), hashing while writing; size and SHA-256 are verified against the release metadata, otherwise the file is discarded. Errors (no digest, mismatch, HTTP error) are shown in the banner.
+3. **Install** — the running exe is renamed to `voicechanger.old.exe` (Windows allows renaming a running image but not overwriting it), the new exe is copied to the original path and started; this process then exits (`persist_settings()` runs first). If copying or spawning fails, the old exe is restored and the error is shown; the downloaded file stays for a retry.
+4. **Cleanup** — the new process calls `cleanup_old_exe()` at startup to delete `voicechanger.old.exe`.
+
+The feature needs the exe folder to be writable and internet access to GitHub; `updater.rs` unit tests cover version selection (prerelease ordering, drafts ignored, asset/digest parsing) and there is an ignored network test (`github_releases_endpoint_parses`) for the live API.
+
 ### Building the converter pack (optional .pth -> ONNX)
 
 The Converter tab's `.pth` conversion needs Python + PyTorch, which are **not** part of `voicechanger.exe`. `tools/build_converter_pack.py` assembles the optional pack zip (Python embeddable + torch CPU + numpy/scipy/onnx + `tools/converter/`) from a Windows x64 Python that has those packages installed, plus the python.org embeddable zip:
 
 ```powershell
-python tools\build_converter_pack.py --embed-zip python-3.14.2-embed-amd64.zip --out dist\VoiceChanger-Converter-Pack-0.6.0-beta.1-windows-x64.zip
+python tools\build_converter_pack.py --embed-zip python-3.14.2-embed-amd64.zip --out dist\VoiceChanger-Converter-Pack-0.7.0-beta.1-windows-x64.zip
 ```
 
 The resulting size and SHA-256 are pinned in `crates/vc-app/src/converter.rs` (`PACK_SIZE`, `PACK_SHA256`) and the zip is attached to the GitHub release. At runtime the app downloads and verifies it into `%APPDATA%\VoiceChanger\converter\`, extracts it and runs `python\python.exe convert_pth.py --input <voice.pth> --output <generator.onnx> --meta <meta.json>` in a background thread (`CREATE_NO_WINDOW`), then installs `generator.onnx` + `rvc.json` under `models\rvc\<id>\`.
@@ -166,7 +181,7 @@ winget install --id JRSoftware.InnoSetup -e   # if Inno Setup 6 is not installed
 powershell -ExecutionPolicy Bypass -File installer\build-installer.ps1
 ```
 
-Output in `dist\VoiceChanger-Setup-0.6.0-beta.1.exe`. `iscc.exe` is not installed on the development machine, so the `.iss` has not been compiled/tested here yet; the pre-release ships the portable executable (`voicechanger.exe`).
+Output in `dist\VoiceChanger-Setup-0.7.0-beta.1.exe`. `iscc.exe` is not installed on the development machine, so the `.iss` has not been compiled/tested here yet; the pre-release ships the portable executable (`voicechanger.exe`).
 
 ## Measurements on the development machine (AMD Ryzen + Radeon RX 7600, 32 GB)
 
