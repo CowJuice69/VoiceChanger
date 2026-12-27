@@ -2,30 +2,53 @@
 //!
 //! The RVC pipeline is heavier than the fixed-frame demo models: each chunk
 //! needs ContentVec + RMVPE + the generator, and the frame plan requires a
-//! fixed chunk length (default 500 ms). [`spawn_rvc_stream`] loads the voice
-//! pack and shared models, then runs the pipeline inside a dedicated worker
-//! thread of [`NeuralStream`], reusing its ring buffers, statistics and
-//! automatic fallback to the DSP.
+//! fixed chunk length. [`spawn_rvc_stream`] loads the voice pack and shared
+//! models, then runs the pipeline inside a dedicated worker thread of
+//! [`NeuralStream`], reusing its ring buffers, statistics and automatic
+//! fallback to the DSP.
 //!
-//! ## Overlap-add with lookahead
+//! ## Quality mode: left context + SOLA + overlap-add
 //!
-//! Each worker frame has `C` new input samples. The processor keeps an
-//! `L`-sample carry from the previous frame (lookahead `L` = 20 ms) and feeds
-//! the RVC pipeline a window of `C + L` samples, aligned as
-//! `[kC - L, kC + C)`. The pipeline output `y_k` has the same length and maps
-//! to the same timeline:
+//! Each worker frame has `C` new input samples. [`StreamProcessor`] keeps:
+//!
+//! - `H` samples of **left context** (up to 300 ms of previous audio; disabled
+//!   for turbo chunks below 150 ms) in a rolling tail buffer, so the RVC
+//!   encoder sees the preceding phonemes and the output is stable across block
+//!   boundaries regardless of the chunk size;
+//! - `L` samples of **lookahead** (20–40 ms) from the previous frame for the
+//!   overlap region between adjacent chunks;
+//! - `S` samples of **SOLA search** (up to 10 ms): before blending, the
+//!   processor searches the small delay `d` that best aligns the previous
+//!   chunk's tail with the new chunk's audio for the same timeline (normalized
+//!   cross-correlation), so the overlap is blended in phase instead of
+//!   comb-filtering. SOLA delays the new chunk by `d` (at most 10 ms) and is
+//!   only enabled when there is left context to read the delayed samples from.
+//!
+//! It feeds the RVC pipeline a window of `H + L + C` samples, aligned as
+//! `[kC - L - H, kC + C)`. The window is always a multiple of 20 ms (the RVC
+//! frame period, 2 × 10 ms), so the frame plan covers it exactly and the
+//! pipeline never pads the end with zeros (which would otherwise land in the
+//! saved fade-out tail). The pipeline output maps to the same timeline; the
+//! first `H` samples (left-context output) are discarded, leaving `y` for
+//! `[kC - L, kC + C)`.
+//!
+//! With SOLA delay `d`, the new chunk's audio for output offset `i` is
+//! `converted[H + i - d]` (for `i < d` it comes from the left-context part of
+//! the converted window). The frame emitted on call `k` covers
+//! `[kC - L, kC + C - L)`:
 //!
 //! ```text
-//! y_k[0..L]      = output for [kC - L, kC)       (fade-in region)
-//! y_k[L..C]      = output for [kC, kC + C - L)   (full-weight body)
-//! y_k[C..C + L]  = output for [kC + C - L, kC + C) (fade-out tail, kept for the next frame)
+//! frame[0..L] = blend(prev_tail, converted[H - d .. H - d + L])   (overlap)
+//! frame[L..C] = converted[H + L - d .. H + C - d]                 (full-weight body)
+//! next prev_tail = converted[H + C - d .. H + C + L - d]          (fade-out tail)
 //! ```
 //!
-//! The frame emitted on call `k` covers `[kC - L, kC + C - L)`:
-//! `blend(y_{k-1} tail, y_k head)` (L samples, equal-power crossfade) followed
-//! by `y_k[L..C]` (C - L samples). Adjacent frames therefore cross-fade with
-//! real lookahead context instead of fading to silence or cutting at chunk
-//! boundaries. The extra latency is only `L` (~20 ms).
+//! The blend uses the measured correlation `rho` between the two overlap
+//! signals so that the crossfade preserves amplitude in both extremes:
+//! `w_in(g) = g` and `w_out(g) = sqrt(1 - g²(1 - rho²)) - rho·g` (equal-gain
+//! for `rho = 1`, equal-power for `rho = 0`). The fixed latency is only `L`
+//! (plus up to `S` for the SOLA shift); the left context costs compute but
+//! adds no latency.
 
 use std::path::PathBuf;
 
@@ -35,17 +58,277 @@ use vc_ort::Backend;
 use crate::{RvcError, RvcManifest, RvcPipeline};
 
 /// Default chunk duration for the real-time RVC stage (milliseconds).
-/// 100 ms is the lowest chunk that sustained real time on DirectML in tests
-/// (~60 ms inference per chunk, ~40 ms slack, 0 underruns over repeated runs)
-/// with the neutral DSP. Smaller chunks hit the 100 ms clamp of
-/// [`RvcStreamOptions`] clamping and leave no real-time margin; larger chunks
-/// trade latency for voice context.
-pub const DEFAULT_CHUNK_MS: u32 = 100;
-/// Lookahead/overlap used for the equal-power crossfade between chunks (ms).
-pub const LOOKAHEAD_MS: u32 = 20;
+/// 300 ms is the quality-oriented default: the pipeline sees 300 ms of extra
+/// left context and the chunk has plenty of room for DirectML inference.
+/// 100 ms remains available as the "Latência mínima" (turbo) option.
+pub const DEFAULT_CHUNK_MS: u32 = 300;
+/// Smallest accepted chunk duration (ms), used by the "Latência mínima" mode.
+pub const MIN_CHUNK_MS: u32 = 100;
+/// Largest accepted chunk duration (ms).
+pub const MAX_CHUNK_MS: u32 = 2000;
+/// Maximum lookahead/overlap used for the crossfade and SOLA between chunks (ms).
+pub const MAX_LOOKAHEAD_MS: u32 = 40;
+/// Minimum lookahead (ms): short turbo chunks keep at least 20 ms.
+pub const MIN_LOOKAHEAD_MS: u32 = 20;
+/// Left context fed to the RVC pipeline before each chunk (ms; the effective
+/// value is trimmed by up to 10 ms to keep the window a multiple of 20 ms).
+pub const CONTEXT_MS: u32 = 300;
+/// Chunks below this duration (ms) run in turbo mode without extra left context.
+pub const CONTEXT_MIN_CHUNK_MS: u32 = 150;
+/// Maximum SOLA shift searched before blending adjacent chunks (ms).
+pub const SOLA_SEARCH_MS: u32 = 10;
+/// RVC frames last 20 ms (100 fps over ContentVec's 50 fps); streaming windows
+/// are kept a multiple of this so the generator output needs no zero padding.
+const WINDOW_UNIT_MS: u32 = 20;
 /// Safety cushion of silence emitted before the first real chunk so that
 /// inference-time jitter between chunks does not starve the audio callback (ms).
 pub const PREFILL_CUSHION_MS: u32 = 80;
+
+fn round_to_10(ms: u32) -> u32 {
+    ((ms + 5) / 10) * 10
+}
+
+/// Streaming geometry computed from the chunk duration and sample rate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StreamPlan {
+    /// New input samples per worker frame (`C`).
+    pub chunk_samples: usize,
+    /// Lookahead/overlap between adjacent chunks (`L`), 20–40 ms.
+    pub lookahead_samples: usize,
+    /// Extra left context before the carry (`H`), up to 300 ms (0 in turbo).
+    pub context_samples: usize,
+    /// Maximum SOLA shift (`S`), 0 when disabled (turbo) or tiny.
+    pub sola_samples: usize,
+}
+
+impl StreamPlan {
+    /// Total number of samples fed to the RVC pipeline per frame (`H + L + C`).
+    pub fn window_samples(&self) -> usize {
+        self.context_samples + self.lookahead_samples + self.chunk_samples
+    }
+
+    /// Lookahead latency in milliseconds at `engine_rate` (excludes the
+    /// variable SOLA shift, which is at most [`SOLA_SEARCH_MS`]).
+    pub fn lookahead_ms(&self, engine_rate: u32) -> f32 {
+        self.lookahead_samples as f32 * 1000.0 / engine_rate.max(1) as f32
+    }
+}
+
+/// Computes the streaming geometry for a chunk duration (ms) and sample rate.
+///
+/// - `C` = chunk duration (rounded to 10 ms, clamped to 100..=2000 ms).
+/// - `L` = `chunk/8` clamped to 20–40 ms and rounded to 10 ms, so turbo chunks
+///   keep 20 ms (not 12.5 ms) and long chunks cap at 40 ms.
+/// - `H` = 300 ms for chunks ≥ 150 ms, trimmed by 0 or 10 ms so that
+///   `H + L + C` is a multiple of 20 ms; 0 for turbo chunks.
+/// - `S` = 10 ms when there is left context (`d <= H`) and `L` is long
+///   enough, otherwise 0.
+pub fn stream_plan(chunk_ms: u32, engine_rate: u32) -> StreamPlan {
+    let rate = engine_rate.max(1) as u64;
+    let to_samples = |ms: u32| ((rate * ms as u64) / 1000) as usize;
+
+    let chunk_ms = round_to_10(chunk_ms.clamp(MIN_CHUNK_MS, MAX_CHUNK_MS));
+    let lookahead_ms = round_to_10((chunk_ms / 8).clamp(MIN_LOOKAHEAD_MS, MAX_LOOKAHEAD_MS));
+    let mut context_ms = if chunk_ms >= CONTEXT_MIN_CHUNK_MS {
+        CONTEXT_MS
+    } else {
+        0
+    };
+    let remainder = (chunk_ms + lookahead_ms + context_ms) % WINDOW_UNIT_MS;
+    if remainder > 0 && context_ms >= remainder {
+        context_ms -= remainder;
+    }
+
+    let chunk_samples = to_samples(chunk_ms).max(1);
+    let lookahead_samples = to_samples(lookahead_ms).min(chunk_samples / 4);
+    let context_samples = to_samples(context_ms);
+    // SOLA delays the new chunk by up to `S` samples, reading the delayed
+    // samples from the left-context part of the converted window: that needs
+    // real left context and an overlap at least twice the search range.
+    let sola_samples = if context_samples > 0 {
+        to_samples(SOLA_SEARCH_MS)
+            .min(context_samples)
+            .min(lookahead_samples / 2)
+    } else {
+        0
+    };
+
+    StreamPlan {
+        chunk_samples,
+        lookahead_samples,
+        context_samples,
+        sola_samples,
+    }
+}
+
+/// Searches the delay `d` in `0..=max_shift` that best aligns the previous
+/// chunk's tail `prev[0..L]` with the new chunk's audio for the same timeline,
+/// `converted[h - d .. h - d + L]`. Returns `(d, rho)`, where `rho` is the
+/// normalized correlation at the chosen delay (`0` when either side is silent).
+///
+/// Ties prefer the smallest delay (`>` with a small epsilon), which minimizes
+/// the timing slip for periodic voiced sounds.
+pub fn best_alignment(
+    prev: &[f32],
+    converted: &[f32],
+    h: usize,
+    max_shift: usize,
+) -> (usize, f32) {
+    let l = prev.len();
+    if l == 0 {
+        return (0, 0.0);
+    }
+    let max_shift = max_shift.min(h).min(l.saturating_sub(1));
+    let prev_energy: f32 = prev.iter().map(|v| v * v).sum();
+    if prev_energy <= 1e-9 * l as f32 {
+        return (0, 0.0);
+    }
+    let mut best_d = 0usize;
+    let mut best = f32::NEG_INFINITY;
+    for d in 0..=max_shift {
+        let start = h - d;
+        if start + l > converted.len() {
+            continue;
+        }
+        let candidate = &converted[start..start + l];
+        let mut dot = 0.0_f32;
+        let mut energy = 0.0_f32;
+        for (a, b) in prev.iter().zip(candidate) {
+            dot += a * b;
+            energy += b * b;
+        }
+        let corr = if energy > 1e-12 {
+            (dot / (prev_energy * energy).sqrt()).clamp(-1.0, 1.0)
+        } else {
+            0.0
+        };
+        if corr > best + 1e-6 {
+            best = corr;
+            best_d = d;
+        }
+    }
+    (best_d, best.max(0.0))
+}
+
+/// Stateful streaming processor: feeds extended windows to the RVC converter
+/// and assembles the output with left-context discard, SOLA alignment and a
+/// correlation-aware equal-gain/equal-power crossfade.
+pub struct StreamProcessor {
+    plan: StreamPlan,
+    /// Equal-power fade-in curve `g(i)`; also the input weight `w_in` of the
+    /// correlation-aware blend.
+    fade_in: Vec<f32>,
+    /// Last `H + L` input samples before the current frame.
+    input_tail: Vec<f32>,
+    /// Last `L` output samples of the previous chunk (fade-out tail).
+    prev_tail: Vec<f32>,
+    extended: Vec<f32>,
+    converted: Vec<f32>,
+    last_shift: usize,
+    last_correlation: f32,
+}
+
+impl StreamProcessor {
+    pub fn new(plan: StreamPlan) -> Self {
+        let l = plan.lookahead_samples;
+        let fade_in: Vec<f32> = (0..l)
+            .map(|i| {
+                let x = (i as f32 + 0.5) / l.max(1) as f32;
+                (std::f32::consts::FRAC_PI_2 * x).sin()
+            })
+            .collect();
+        let window = plan.window_samples();
+        Self {
+            plan,
+            fade_in,
+            input_tail: vec![0.0; plan.context_samples + plan.lookahead_samples],
+            prev_tail: vec![0.0; l],
+            extended: vec![0.0; window],
+            converted: vec![0.0; window],
+            last_shift: 0,
+            last_correlation: 0.0,
+        }
+    }
+
+    pub fn plan(&self) -> StreamPlan {
+        self.plan
+    }
+
+    /// SOLA shift (samples) chosen for the most recent frame.
+    pub fn last_shift_samples(&self) -> usize {
+        self.last_shift
+    }
+
+    /// Correlation between the blended chunks on the most recent frame.
+    pub fn last_correlation(&self) -> f32 {
+        self.last_correlation
+    }
+
+    /// Processes one frame of exactly `plan.chunk_samples` samples in place.
+    ///
+    /// `convert` receives the extended window (`H + L + C` samples for the
+    /// timeline `[kC - L - H, kC + C)`) and must return the converted audio for
+    /// the same timeline; a shorter result is zero-padded, a longer one is
+    /// trimmed to the window length.
+    pub fn process<F>(&mut self, frame: &mut [f32], mut convert: F) -> Result<(), RvcError>
+    where
+        F: FnMut(&[f32]) -> Result<Vec<f32>, RvcError>,
+    {
+        let StreamPlan {
+            chunk_samples: c,
+            lookahead_samples: l,
+            context_samples: h,
+            sola_samples,
+        } = self.plan;
+        // The worker always sends one fixed-size frame; a wrong size would
+        // otherwise corrupt the ring/tail math silently.
+        assert_eq!(
+            frame.len(),
+            c,
+            "StreamProcessor: frame size must equal plan.chunk_samples"
+        );
+        let window = h + l + c;
+        debug_assert_eq!(self.extended.len(), window);
+        debug_assert_eq!(self.input_tail.len(), h + l);
+        debug_assert_eq!(self.prev_tail.len(), l);
+
+        // Extended window = left context + lookahead carry + current frame.
+        self.extended[..h + l].copy_from_slice(&self.input_tail);
+        self.extended[h + l..].copy_from_slice(frame);
+        // Next input tail: the last H + L samples of this extended window.
+        self.input_tail.copy_from_slice(&self.extended[c..c + h + l]);
+
+        let out = convert(&self.extended)?;
+        let copied = out.len().min(window);
+        self.converted[..copied].copy_from_slice(&out[..copied]);
+        self.converted[copied..].fill(0.0);
+
+        // Find the SOLA delay and the correlation at that delay. Without left
+        // context (turbo) only d = 0 is possible; the correlation still picks
+        // between equal-power (uncorrelated) and equal-gain (aligned) blending.
+        let (shift, rho) = best_alignment(&self.prev_tail, &self.converted, h, sola_samples);
+        self.last_shift = shift;
+        self.last_correlation = rho;
+        let base = h - shift;
+
+        // Overlap [kC - L, kC): previous fade-out tail + new chunk audio,
+        // blended with weights that keep amplitude for the measured correlation.
+        let one_minus_rho2 = 1.0 - rho * rho;
+        for i in 0..l {
+            let g = self.fade_in[i];
+            let w_in = g;
+            let w_out = (1.0 - g * g * one_minus_rho2).max(0.0).sqrt() - rho * g;
+            frame[i] = self.prev_tail[i] * w_out + self.converted[base + i] * w_in;
+        }
+        // Body [kC, kC + C - L): full-weight output of this chunk.
+        frame[l..c].copy_from_slice(&self.converted[base + l..base + c]);
+        // Fade-out tail [kC + C - L, kC + C) for the next call.
+        self.prev_tail
+            .copy_from_slice(&self.converted[base + c..base + c + l]);
+
+        Ok(())
+    }
+}
 
 /// Options for [`spawn_rvc_stream`].
 #[derive(Clone, Debug)]
@@ -57,7 +340,7 @@ pub struct RvcStreamOptions {
     /// Pitch transposition (`f0_up_key`) in semitones.
     pub transpose_semitones: f32,
     /// Chunk duration in milliseconds (clamped to 100..=2000). The streaming
-    /// latency is at least this value + 20 ms lookahead + inference time.
+    /// latency is at least this value + cushion + lookahead + inference time.
     pub chunk_ms: u32,
 }
 
@@ -76,9 +359,6 @@ impl RvcStreamOptions {
 /// stage on top of [`NeuralStream`]. Loading happens synchronously on the
 /// calling thread (the large base models take a few seconds); inference runs on
 /// the worker thread with DirectML/CPU auto-selection.
-///
-/// Overlap-add with lookahead (see the module docs) cross-fades adjacent
-/// chunks; the processor uses equal-power fade curves over [`LOOKAHEAD_MS`].
 pub fn spawn_rvc_stream(
     options: &RvcStreamOptions,
     engine_rate: u32,
@@ -100,91 +380,288 @@ pub fn spawn_rvc_stream(
     let backend_name = pipeline.backend_name().to_string();
     let name = manifest.name.clone();
 
-    let chunk_ms = options.chunk_ms.clamp(100, 2000);
-    let chunk_samples = ((engine_rate as u64 * chunk_ms as u64) / 1000) as usize;
-    let chunk_samples = chunk_samples.max(1600);
-    let lookahead = ((engine_rate as usize * LOOKAHEAD_MS as usize) / 1000)
-        .max(8)
-        .min(chunk_samples / 8);
+    let plan = stream_plan(options.chunk_ms, engine_rate);
     let transpose = options.transpose_semitones;
 
     // Warm-up: DirectML compiles kernels/allocates buffers on the first real
-    // inference of each session (measured ~3.3 s for a 0.5 s chunk, vs ~0.18 s
-    // afterwards). Doing it here keeps the worker's first chunk inside the
-    // startup grace period and uses the same window shape as the processor.
-    let warmup = vec![0.0_f32; chunk_samples + lookahead];
+    // inference of each session (measured seconds for the first call). Doing
+    // it here keeps the worker's first chunk inside the startup grace period
+    // and uses the same extended window shape as the streaming processor.
+    let warmup = vec![0.0_f32; plan.window_samples()];
     pipeline
         .convert(&warmup, engine_rate, transpose)
         .map_err(|err| RvcError::new(format!("falha no aquecimento do pipeline RVC: {err}")))?;
 
-    // Equal-power fade curves: fade_in^2 + fade_out^2 == 1 for uncorrelated
-    // chunks, and the pair also sums to 1 for correlated ones.
-    let fade_in: Vec<f32> = (0..lookahead)
-        .map(|i| {
-            let x = (i as f32 + 0.5) / lookahead as f32;
-            (std::f32::consts::FRAC_PI_2 * x).sin()
-        })
-        .collect();
-    let fade_out: Vec<f32> = fade_in.iter().map(|&g| (1.0 - g * g).sqrt()).collect();
-
-    let mut carry = vec![0.0_f32; lookahead];
-    let mut prev_tail = vec![0.0_f32; lookahead];
-    let mut window: Vec<f32> = Vec::with_capacity(chunk_samples + lookahead);
-    let mut converted: Vec<f32> = Vec::with_capacity(chunk_samples + lookahead);
-
+    let mut processor = StreamProcessor::new(plan);
     let processor = move |frame: &mut [f32], _stats: &NeuralStats| -> Result<(), NeuralError> {
-        let c = frame.len();
-        let l = lookahead.min(c);
-
-        // Window = carry (last L samples of the previous frame) + this frame (C).
-        window.clear();
-        window.extend_from_slice(&carry);
-        window.extend_from_slice(frame);
-        // Save this frame's tail as the next carry before overwriting `frame`.
-        carry.copy_from_slice(&frame[c - l..c]);
-
-        let out = pipeline
-            .convert(&window, engine_rate, transpose)
-            .map_err(|err| NeuralError(err.to_string()))?;
-        converted.clear();
-        converted.extend_from_slice(&out);
-        converted.resize(c + l, 0.0);
-
-        // Blend region [kC - L, kC): previous tail (fade-out) + new head (fade-in).
-        for i in 0..l {
-            frame[i] = prev_tail[i] * fade_out[i] + converted[i] * fade_in[i];
-        }
-        // Body [kC, kC + C - L): full-weight output of this chunk.
-        frame[l..c].copy_from_slice(&converted[l..c]);
-        // Keep this chunk's fade-out tail for the next call.
-        prev_tail.copy_from_slice(&converted[c..c + l]);
-
-        Ok(())
+        processor
+            .process(frame, |window| {
+                pipeline.convert(window, engine_rate, transpose)
+            })
+            .map_err(|err| NeuralError(err.to_string()))
     };
 
-    // Output cushion: 80 ms of silence before the first real chunk gives the
-    // output ring slack for inference-time jitter between chunks.
+    // Output cushion: silence before the first real chunk gives the output
+    // ring slack for inference-time jitter between chunks.
     let prefill_samples = (engine_rate as usize * PREFILL_CUSHION_MS as usize) / 1000;
-    NeuralStream::spawn_processor_with_prefill(
+    let mut stream = NeuralStream::spawn_processor_with_prefill(
         name,
         backend_name,
         engine_rate,
-        chunk_samples,
+        plan.chunk_samples,
         prefill_samples,
         processor,
     )
-    .map_err(|err| RvcError::new(err.to_string()))
+    .map_err(|err| RvcError::new(err.to_string()))?;
+    // The overlap lookahead adds latency that is not part of the chunk or the
+    // cushion; report it so UI/probe estimates include it.
+    stream.set_extra_latency_ms(plan.lookahead_ms(engine_rate));
+    Ok(stream)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn sine(freq: f32, rate: f32, len: usize, phase: f32) -> Vec<f32> {
+        (0..len)
+            .map(|i| (2.0 * std::f32::consts::PI * freq * i as f32 / rate + phase).sin())
+            .collect()
+    }
+
     #[test]
-    fn options_default_chunk_is_100ms() {
+    fn options_default_chunk_is_300ms_quality() {
         let options = RvcStreamOptions::new(PathBuf::from("modelo"), PathBuf::from("base"));
-        assert_eq!(options.chunk_ms, 100);
+        assert_eq!(options.chunk_ms, 300);
         assert_eq!(options.transpose_semitones, 0.0);
+    }
+
+    #[test]
+    fn stream_plan_keeps_windows_on_the_20ms_grid() {
+        // Quality default: 300 ms chunk, 40 ms lookahead, 300 ms context,
+        // 10 ms SOLA search → 640 ms (32 RVC frames of 20 ms).
+        let q = stream_plan(300, 48_000);
+        assert_eq!(q.chunk_samples, 14_400);
+        assert_eq!(q.lookahead_samples, 1_920);
+        assert_eq!(q.context_samples, 14_400);
+        assert_eq!(q.sola_samples, 480);
+        assert_eq!(q.window_samples(), 30_720);
+        assert_eq!(q.window_samples() % (48_000 / 50), 0);
+        assert!((q.lookahead_ms(48_000) - 40.0).abs() < 1e-6);
+
+        // Turbo: 100 ms chunk keeps the 20 ms lookahead (not 12.5 ms), has no
+        // extra context and no SOLA search.
+        let turbo = stream_plan(100, 48_000);
+        assert_eq!(turbo.chunk_samples, 4_800);
+        assert_eq!(turbo.lookahead_samples, 960);
+        assert_eq!(turbo.context_samples, 0);
+        assert_eq!(turbo.sola_samples, 0);
+        assert_eq!(turbo.window_samples(), 5_760);
+        assert_eq!(turbo.window_samples() % 960, 0);
+
+        // 150 ms gets left context; the 10 ms remainder is trimmed from the
+        // context so the window stays 460 ms (23 frames of 20 ms).
+        let first = stream_plan(150, 48_000);
+        assert_eq!(first.lookahead_samples, 960);
+        assert_eq!(first.context_samples, 13_920);
+        assert_eq!(first.window_samples(), 22_080);
+        assert_eq!(first.window_samples() % 960, 0);
+        // 140 ms still rounds to 140 (below 150) and stays in turbo mode.
+        assert_eq!(stream_plan(140, 48_000).context_samples, 0);
+        assert_eq!(stream_plan(140, 48_000).sola_samples, 0);
+
+        // Every selectable chunk size, at both common engine rates, gives a
+        // whole number of 20 ms RVC frames and a lookahead within 20..=40 ms.
+        for rate in [44_100u32, 48_000] {
+            let unit = rate / 50;
+            for chunk_ms in [100u32, 150, 200, 250, 300, 400, 500, 750, 1000] {
+                let plan = stream_plan(chunk_ms, rate);
+                assert_eq!(
+                    plan.window_samples() % unit as usize,
+                    0,
+                    "chunk {chunk_ms} ms @ {rate} Hz: janela fora da grade de 20 ms"
+                );
+                let look_ms = plan.lookahead_samples as f32 * 1000.0 / rate as f32;
+                assert!(
+                    (20.0..=40.0).contains(&look_ms),
+                    "chunk {chunk_ms} ms @ {rate} Hz: lookahead {look_ms} ms"
+                );
+                if chunk_ms < 150 {
+                    assert_eq!(plan.context_samples, 0);
+                    assert_eq!(plan.sola_samples, 0);
+                } else {
+                    let ctx_ms = plan.context_samples as f32 * 1000.0 / rate as f32;
+                    assert!((290.0..=300.0).contains(&ctx_ms), "contexto {ctx_ms} ms");
+                    assert!(plan.sola_samples > 0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn alignment_finds_delayed_copy_and_prefers_smallest_lag() {
+        let h = 4_800usize;
+        let l = 1_920usize;
+        let mut converted = vec![0.0_f32; h + l + 4_800];
+        let src = sine(220.0, 48_000.0, h + l + 4_800, 0.0);
+        converted.copy_from_slice(&src);
+        // prev = converted[h - 120 .. h - 120 + l]: the new signal is that
+        // exact waveform 120 samples later.
+        let prev = converted[h - 120..h - 120 + l].to_vec();
+        let (shift, rho) = best_alignment(&prev, &converted, h, 480);
+        assert_eq!(shift, 120);
+        assert!((rho - 1.0).abs() < 1e-4, "rho {rho}");
+
+        // Silence never produces a spurious shift.
+        let silent = vec![0.0_f32; l];
+        assert_eq!(best_alignment(&silent, &converted, h, 480), (0, 0.0));
+        // Zero search range keeps the nominal alignment.
+        assert_eq!(best_alignment(&prev, &converted, h, 0).0, 0);
+    }
+
+    fn run_stream(
+        plan: StreamPlan,
+        input: &[f32],
+        processor: &mut StreamProcessor,
+        mut convert: impl FnMut(usize, &[f32]) -> Vec<f32>,
+    ) -> Vec<f32> {
+        let c = plan.chunk_samples;
+        let mut output = Vec::with_capacity(input.len() + c);
+        for (call, chunk) in input.chunks_exact(c).enumerate() {
+            let mut frame = chunk.to_vec();
+            processor
+                .process(&mut frame, |window| Ok(convert(call, window)))
+                .unwrap();
+            output.extend_from_slice(&frame);
+        }
+        output
+    }
+
+    #[test]
+    fn identity_conversion_passes_audio_through_after_the_first_overlap() {
+        // With an identity converter the new chunk already matches the previous
+        // tail (rho = 1), so the blend collapses to an exact pass-through (no
+        // equal-power bump) and SOLA keeps shift = 0.
+        for chunk_ms in [100u32, 300] {
+            let plan = stream_plan(chunk_ms, 48_000);
+            let total = plan.chunk_samples * 10;
+            let input = sine(180.0, 48_000.0, total, 0.3);
+            let mut processor = StreamProcessor::new(plan);
+            let out = run_stream(plan, &input, &mut processor, |_, window| window.to_vec());
+            let l = plan.lookahead_samples;
+            // The lookahead delays the output by L samples: out[j] contains
+            // input[j - L]. After the first overlap (L samples), an identity
+            // converter is an exact delayed pass-through with no equal-power
+            // bump.
+            let max_error = out[l..]
+                .iter()
+                .zip(&input[..input.len() - l])
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0_f32, f32::max);
+            assert!(
+                max_error < 1e-4,
+                "chunk {chunk_ms} ms: erro máximo {max_error} após o overlap inicial"
+            );
+        }
+    }
+
+    #[test]
+    fn sola_aligns_a_phase_flipped_chunk_boundary() {
+        // Converter that flips the sign on every call: adjacent chunks arrive in
+        // anti-phase at the boundary. SOLA should find the half-period shift
+        // (120 samples for 200 Hz at 48 kHz) so the chunk 1 overlap stays a
+        // full-amplitude sine instead of collapsing into an amplitude notch.
+        let plan = stream_plan(300, 48_000);
+        let c = plan.chunk_samples;
+        let l = plan.lookahead_samples;
+        let total = c * 4;
+        let input = sine(200.0, 48_000.0, total, 0.5);
+        let flipped = |call: usize, window: &[f32]| -> Vec<f32> {
+            let sign = if call.is_multiple_of(2) { 1.0 } else { -1.0 };
+            window.iter().map(|v| v * sign).collect()
+        };
+        // RMS over the middle third of frame 1's overlap [C, C + L).
+        let overlap_mid_rms = |out: &[f32]| -> f32 {
+            let mid = &out[c + l / 3..c + 2 * l / 3];
+            (mid.iter().map(|v| v * v).sum::<f32>() / mid.len() as f32).sqrt()
+        };
+        let sine_rms = std::f32::consts::FRAC_1_SQRT_2;
+
+        let mut with_sola = StreamProcessor::new(plan);
+        let out = run_stream(plan, &input, &mut with_sola, flipped);
+        let aligned_rms = overlap_mid_rms(&out);
+        assert!(
+            (aligned_rms - sine_rms).abs() < 0.05 * sine_rms,
+            "SOLA deveria manter a amplitude no overlap; RMS {aligned_rms:.3} (seno {sine_rms:.3})"
+        );
+        assert_eq!(with_sola.last_shift_samples(), 120);
+        assert!(with_sola.last_correlation() > 0.99);
+
+        // Without SOLA the anti-phase chunks cancel in the middle of the blend.
+        let no_sola = StreamPlan {
+            sola_samples: 0,
+            ..plan
+        };
+        let mut plain = StreamProcessor::new(no_sola);
+        let out = run_stream(no_sola, &input, &mut plain, flipped);
+        let cancelled_rms = overlap_mid_rms(&out);
+        assert!(
+            cancelled_rms < 0.6 * sine_rms,
+            "sem SOLA o overlap deveria cancelar; RMS {cancelled_rms:.3} (seno {sine_rms:.3})"
+        );
+        assert_eq!(plain.last_shift_samples(), 0);
+    }
+
+    #[test]
+    fn crossfade_weights_preserve_power_for_every_correlation() {
+        for rho in [0.0_f32, 0.25, 0.5, 0.8, 1.0] {
+            let l = 480usize;
+            let mut power_at_start = 0.0;
+            let mut power_at_mid = 0.0;
+            let mut power_at_end = 0.0;
+            for i in 0..l {
+                let g = (std::f32::consts::FRAC_PI_2 * (i as f32 + 0.5) / l as f32).sin();
+                let w_in = g;
+                let w_out = (1.0 - g * g * (1.0 - rho * rho)).max(0.0).sqrt() - rho * g;
+                // Power of w_out·a + w_in·b for two unit signals with correlation rho.
+                let power = w_out * w_out + w_in * w_in + 2.0 * rho * w_out * w_in;
+                assert!((power - 1.0).abs() < 2e-3, "rho {rho} i {i}: potência {power}");
+                if i == 0 {
+                    power_at_start = w_out;
+                }
+                if i == l / 2 {
+                    power_at_mid = w_out + w_in;
+                }
+                if i == l - 1 {
+                    power_at_end = w_in;
+                }
+            }
+            // Fade-out starts at ~1 (minus rho·g at the very first sample) and
+            // the fade-in ends at ~1.
+            let g0 = std::f32::consts::FRAC_PI_2 * 0.5 / 480.0;
+            let g0 = g0.sin();
+            assert!(
+                (power_at_start - (1.0 - rho * g0)).abs() < 5e-3,
+                "rho {rho}: w_out inicial {power_at_start}"
+            );
+            assert!(power_at_end > 0.99);
+            // Aligned signals sum to 1 (no bump); uncorrelated ones get the
+            // usual equal-power boost of √2 at the midpoint.
+            if rho == 1.0 {
+                assert!((power_at_mid - 1.0).abs() < 1e-3, "mid {power_at_mid}");
+            } else if rho == 0.0 {
+                assert!((power_at_mid - std::f32::consts::SQRT_2).abs() < 1e-3);
+            }
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "frame size")]
+    fn wrong_frame_size_panics_instead_of_corrupting_state() {
+        let plan = stream_plan(300, 48_000);
+        let mut processor = StreamProcessor::new(plan);
+        let mut short = vec![0.0_f32; plan.chunk_samples - 1];
+        let _ = processor.process(&mut short, |window| Ok(window.to_vec()));
     }
 
     #[test]
@@ -198,23 +675,5 @@ mod tests {
             Err(err) => err,
         };
         assert!(err.to_string().contains("não encontrada"), "{err}");
-    }
-
-    #[test]
-    fn equal_power_fade_curves_are_complementary() {
-        let l = 960usize;
-        let fade_in: Vec<f32> = (0..l)
-            .map(|i| (std::f32::consts::FRAC_PI_2 * (i as f32 + 0.5) / l as f32).sin())
-            .collect();
-        let fade_out: Vec<f32> = fade_in.iter().map(|&g| (1.0 - g * g).sqrt()).collect();
-        for i in 0..l {
-            let power = fade_in[i] * fade_in[i] + fade_out[i] * fade_out[i];
-            assert!((power - 1.0).abs() < 1e-4, "power {power} at {i}");
-            let sum = fade_in[i] + fade_out[i];
-            assert!((1.0..=1.5).contains(&sum), "sum {sum} at {i}");
-        }
-        // Starts near 0 for the fade-in and near 0 for the fade-out.
-        assert!(fade_in[0] < 0.01);
-        assert!(fade_out[l - 1] < 0.01);
     }
 }

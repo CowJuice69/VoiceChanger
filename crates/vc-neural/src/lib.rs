@@ -482,6 +482,9 @@ pub struct NeuralStream {
     worker: Option<std::thread::JoinHandle<()>>,
     /// Extra latency added by the output cushion before the first real frame.
     prefill_ms: f32,
+    /// Fixed latency added by the streaming stage itself beyond frame + prefill
+    /// (e.g. the RVC overlap-add lookahead), in milliseconds.
+    extra_latency_ms: f32,
     /// Set once a full output block has been received (end of startup fill).
     started_output: bool,
     /// Consecutive post-startup blocks with missing output.
@@ -677,6 +680,7 @@ impl NeuralStream {
             stop,
             worker: Some(worker),
             prefill_ms,
+            extra_latency_ms: 0.0,
             started_output: false,
             bad_streak: 0,
             startup_underrun_samples: 0,
@@ -697,9 +701,17 @@ impl NeuralStream {
         &self.stats
     }
 
-    /// Estimated latency added by the neural stage (frame collection), in ms.
+    /// Adds a fixed extra latency (ms) to [`Self::latency_ms`], for stages
+    /// whose lookahead is not part of the frame or the prefill cushion (such
+    /// as the RVC overlap-add lookahead).
+    pub fn set_extra_latency_ms(&mut self, ms: f32) {
+        self.extra_latency_ms = ms.max(0.0);
+    }
+
+    /// Estimated latency added by the neural stage (frame collection + cushion
+    /// + fixed extras), in ms.
     pub fn latency_ms(&self) -> f32 {
-        self.manifest.latency_ms_at(self.engine_rate) + self.prefill_ms
+        self.manifest.latency_ms_at(self.engine_rate) + self.prefill_ms + self.extra_latency_ms
     }
 
     /// Audio-callback processing. Pushes the DSP-processed block into the
@@ -968,6 +980,8 @@ mod tests {
             NeuralStream::spawn_from_dir_with_backend(&demo, 48_000, Some("ort-cpu")).unwrap();
         assert_eq!(stream.backend_name(), "ONNX Runtime (CPU)");
         assert!((stream.latency_ms() - 10.0).abs() < 0.01);
+        stream.set_extra_latency_ms(40.0);
+        assert!((stream.latency_ms() - 50.0).abs() < 0.01);
 
         let mut first = frame.clone();
         stream.process_block(&mut first); // envia o quadro ao worker

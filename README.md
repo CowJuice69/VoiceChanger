@@ -2,7 +2,7 @@
 
 Voice changer open source para **calls e jogos** no Windows: processa o microfone em tempo real, localmente, com baixa latência.
 
-> **Status: Fase 4 — MVP com RVC ONNX em tempo real e modo de latência mínima** (v0.5.0) — DSP completo, presets persistentes, hotkeys globais, microfone virtual via VB-Cable, motor neural ONNX em streaming com **ONNX Runtime + DirectML** e **voz neural real via RVC** (ContentVec + RMVPE + gerador RVC v2) com **overlap-add**, **bloco padrão de 100 ms**, fallback automático para o DSP e botão **"Latência mínima"** (100 ms + DSP neutro → **~0,29 s** de latência total estimada, incluindo buffers do dispositivo e inferência).
+> **Status: Fase 4 — MVP com RVC ONNX em tempo real** (v0.5.0) — DSP completo, presets persistentes, hotkeys globais, microfone virtual via VB-Cable, motor neural ONNX em streaming com **ONNX Runtime + DirectML** e **voz neural real via RVC** (ContentVec + RMVPE + gerador RVC v2) com **contexto à esquerda (300 ms), alinhamento SOLA e overlap-add**, **bloco padrão de 300 ms** (modo qualidade) e botão **"Latência mínima"** (100 ms + DSP neutro, modo turbo), com fallback automático para o DSP.
 
 ## O que já funciona
 
@@ -11,7 +11,7 @@ Voice changer open source para **calls e jogos** no Windows: processa o microfon
 ```
 microfone → gate → formant warper → pitch shifter → EQ 3 bandas → drive/robot → reverb → ganho
                                                                                           │
-                     estágio neural opcional: modelo de quadro fixo (demo) OU voz RVC ONNX (0,5 s)
+                     estágio neural opcional: modelo de quadro fixo (demo) OU voz RVC ONNX (bloco padrão de 300 ms)
                                                                                           │
                                                                                         saída
 ```
@@ -65,15 +65,29 @@ gerador ONNX: phone, phone_lengths, pitch, pitchf, ds, rnd → audio [1,1,2F*hop
 ```
 
   `license` e `consent` são **obrigatórios** (validados); modelos sem declaração são recusados. **Nenhuma voz é baixada automaticamente** pelo app — só os modelos base genéricos.
-- **Streaming de baixa latência**: bloco padrão de **100 ms** (configurável no app: 100/150/200/250/300/400/500/750/1000 ms) no worker do `vc-neural`, com **overlap-add e lookahead de 20 ms** (crossfade equal-power entre blocos usando amostras reais do bloco seguinte) e uma **folga de segurança de 80 ms** de silêncio antes do primeiro bloco real para absorver jitter de inferência. No DirectML, a inferência média por bloco é ~60 ms (100 ms) a ~70 ms (200 ms). O 1º bloco real é aquecido no carregamento do motor (~3 s).
-- **Latência no modo mínimo** (bloco 100 ms, preset Natural / DSP neutro, DirectML): bloco 100 ms + folga 80 ms + inferência ~60 ms + buffers/dispositivo ~42 ms + callbacks ~5 ms ≈ **~286–290 ms estimados** (o lookahead de 20 ms fica ~20 ms acima do exibido). Com DSP de pitch/formant ativo, some o custo do DSP (~10–31 ms). O piso atual vem de inferência (~60 ms) + folga (80 ms) + chunk (100 ms) + buffers do dispositivo; o caminho só-DSP continua em ~0–31 ms.
-- **UI**: tela inicial em 2 passos + botão grande **Ligar/Desligar**; o botão **"Latência mínima"** (bloco 100 ms + preset Natural / DSP neutro) fica dentro de "Ajustes da voz (IA)" e um aviso aparece quando o DSP atual adiciona latência.
+- **Streaming com contexto, SOLA e bloco padrão de 300 ms**: bloco configurável no app (100/150/200/250/300/400/500/750/1000 ms) no worker do `vc-neural`. Cada bloco é convertido com **contexto à esquerda** (até 300 ms do áudio anterior, descartado na saída — não custa latência), **lookahead de 20–40 ms** (`bloco/8` limitado a 20–40 ms) e uma busca **SOLA** de até 10 ms pelo melhor alinhamento de fase antes do crossfade. O crossfade usa pesos que dependem da correlação medida entre os dois blocos na região de overlap (equal-gain quando alinhados, equal-power quando não), evitando tanto o "degrau" de amplitude quanto o cancelamento fora de fase. Blocos abaixo de 150 ms rodam em **modo turbo**: sem contexto, sem SOLA e com lookahead de 20 ms (o mínimo). As janelas são sempre múltiplas de 20 ms (o período de quadro do RVC: 100 fps = 2 × 50 fps do ContentVec), então o plano de quadros cobre a janela exata e o fim do buffer convertido não recebe zeros que cairiam na cauda do crossfade. Uma **folga de segurança de 80 ms** de silêncio antes do primeiro bloco real absorve jitter de inferência. O 1º bloco real é aquecido no carregamento do motor (~3 s).
+
+  | Bloco | Lookahead | Contexto | Janela RVC | SOLA |
+  |------:|----------:|---------:|-----------:|:----:|
+  | 100 ms (turbo) | 20 ms | 0 ms | 120 ms | não |
+  | 150 ms | 20 ms | 290 ms | 460 ms | 10 ms |
+  | 200 ms | 30 ms | 290 ms | 520 ms | 10 ms |
+  | 250 ms | 30 ms | 300 ms | 580 ms | 10 ms |
+  | **300 ms (padrão)** | 40 ms | 300 ms | 640 ms | 10 ms |
+  | 400 ms | 40 ms | 300 ms | 740 ms | 10 ms |
+  | 500 ms | 40 ms | 300 ms | 840 ms | 10 ms |
+  | 750 ms | 40 ms | 290 ms | 1080 ms | 10 ms |
+  | 1000 ms | 40 ms | 300 ms | 1340 ms | 10 ms |
+
+- **Latência medida** (`probe --rvc`, DirectML, preset Natural / DSP neutro, saída HDMI ~32 ms + entrada ~10 ms, 3 s, 0 fallbacks/underruns): **bloco 300 ms (padrão, qualidade) ≈ 0,56–0,57 s** (bloco 300 + folga 80 + lookahead 40 + inferência ~90–97 ms + callbacks ~3,7 + buffers/dispositivo ~42 ms; + até 10 ms de SOLA → ~0,6 s na prática); **bloco 100 ms (turbo, "Latência mínima") ≈ 0,29 s** (100 + 80 + 20 + ~48 ms de inferência + ~8,6 ms de callbacks + ~32 ms de saída). Com DSP de pitch/formant ativo, some o custo do DSP (~10–31 ms). O caminho só-DSP continua em ~0–31 ms. Detalhes nas [medições](#rvc-real--streaming-em-tempo-real).
+- **UI**: tela inicial em 2 passos + botão grande **Ligar/Desligar**; o botão **"Latência mínima"** (bloco 100 ms + preset Natural / DSP neutro) fica dentro de "Ajustes da voz (IA)" e um aviso aparece quando o DSP atual adiciona latência. O seletor de bloco marca **300 ms (recomendado)** e **100 ms (mínima)**.
 - **Transpose**: comprovado offline — com `transpose +12`, a razão mediana de f0 saída/entrada foi **1,96** (≈ uma oitava); com `transpose 0`, **0,99**.
 - **Exemplos CLI** (`crates/vc-rvc/examples/`):
   - `convert_wav` — converte um WAV offline e mostra tempos/RMS;
-  - `bench_chunks` — mede ms por bloco de 0,5 s em CPU ou DirectML;
+  - `bench_chunks` — mede ms por janela convertida (padrão 0,5 s; aceita a janela em ms) em CPU ou DirectML;
+  - `compare_stream` — converte o mesmo WAV inteiro, em blocos no modo antigo, só com contexto e com o modo novo (contexto + SOLA), salva os 4 WAVs e mede a distância espectral contra o inteiro no corpo e nas emendas;
   - `probe_backend` (`vc-neural`) — compara tract / ORT CPU / DirectML no modelo demo.
-- **Sonda de áudio** (`vc-audio --example probe`): `--neural` (modelo demo) ou `--rvc <pack_dir> <shared_dir> [transpose]`.
+- **Sonda de áudio** (`vc-audio --example probe`): `--neural` (modelo demo) ou `--rvc <pack_dir> <shared_dir> [transpose_st] [chunk_ms]`.
 
 ### App desktop (egui/eframe) e demais recursos
 
@@ -93,11 +107,11 @@ gerador ONNX: phone, phone_lengths, pitch, pitchf, ds, rnd → audio [1,1,2F*hop
 crates/
   vc-dsp/      DSP puro (gate, formant STFT, pitch, EQ, drive/robot, reverb) — 22 testes
   vc-presets/  schema JSON, presets embutidos, persistência — 8 testes
-  vc-audio/    cpal (captura/saída), dispositivos, ring buffers, latência, estágio neural/RVC — 3 testes
+  vc-audio/    cpal (captura/saída), dispositivos, ring buffers, latência, estágio neural/RVC — 4 testes
   vc-cable/    VB-Cable: detecção, pacote oficial embutido, extração e setup elevado — 4 testes
   vc-ort/      ONNX Runtime (ort 2.0): sessões DirectML/CPU e wrapper multi-entrada/saída
   vc-neural/   ONNX em streaming, worker, fallback, demo embutido — 11 testes
-  vc-rvc/      RVC ONNX: ContentVec, RMVPE (mel + decode), gerador, streaming com overlap-add, downloader — 17 testes (1 de rede ignorado)
+  vc-rvc/      RVC ONNX: ContentVec, RMVPE (mel + decode), gerador, streaming com contexto + SOLA + overlap-add, downloader — 22 testes (1 de rede ignorado)
   vc-app/      binário egui/eframe
 tools/gen_demo_model.py   gerador do modelo demo neural (Python + onnx + numpy)
 vendor/vb-cable/          pacote oficial VBCABLE_Driver_Pack46.zip (AS IS) + README de licença
@@ -114,7 +128,7 @@ Requer Rust estável (testado com 1.100) e toolchain MSVC no Windows.
 cargo run -p vc-app --release
 
 # testes (unidades e integração leve; não usa os modelos grandes)
-# total atual: 66 testes passando (o teste de rede é ignorado por padrão; ele foi executado com --ignored e passou)
+# total atual: 71 testes passando (o teste de rede é ignorado por padrão; ele foi executado com --ignored e passou)
 cargo test -p vc-dsp -p vc-presets -p vc-audio -p vc-cable -p vc-neural -p vc-rvc
 
 # teste de rede ignorado por padrão (baixa um arquivo pequeno do Hugging Face e valida SHA-256)
@@ -126,21 +140,25 @@ cargo run -q -p vc-neural --example probe_backend --release
 # sonda de latência (sem emitir som)
 cargo run -q -p vc-audio --example probe --release
 cargo run -q -p vc-audio --example probe --release -- --neural
-cargo run -q -p vc-audio --example probe -- --rvc "test-assets\rvc-test\pack_woman1" "test-assets\rvc-test" 0.0
+cargo run -q -p vc-audio --example probe -- --rvc "test-assets\rvc-test\pack_woman1" "test-assets\rvc-test" 0.0          # bloco padrão 300 ms
+cargo run -q -p vc-audio --example probe -- --rvc "test-assets\rvc-test\pack_woman1" "test-assets\rvc-test" 0.0 100      # turbo (Latência mínima)
 
 # conversão offline com RVC (exemplo; requer os modelos baixados em test-assets\rvc-test)
 cargo run -q -p vc-rvc --example convert_wav --release -- --generator "test-assets\rvc-test\woman_1.onnx" --shared "test-assets\rvc-test" --input "test-assets\speech.wav" --output "test-assets\out_woman1.wav" --transpose 0 --sample-rate 40000 --hop 400
 
-# custo por bloco de 0,5 s em cada backend
-cargo run -q -p vc-rvc --example bench_chunks --release -- "test-assets\rvc-test\pack_woman1" "test-assets\rvc-test" cpu
-cargo run -q -p vc-rvc --example bench_chunks --release -- "test-assets\rvc-test\pack_woman1" "test-assets\rvc-test" directml
+# custo de inferência por janela convertida em cada backend (janela em ms; ex.: 640 = bloco 300 + lookahead 40 + contexto 300)
+cargo run -q -p vc-rvc --example bench_chunks --release -- "test-assets\rvc-test\pack_woman1" "test-assets\rvc-test" cpu 640
+cargo run -q -p vc-rvc --example bench_chunks --release -- "test-assets\rvc-test\pack_woman1" "test-assets\rvc-test" directml 640
+
+# comparar o mesmo WAV inteiro x em blocos (antigo, contexto, contexto + SOLA) e ouvir as emendas
+cargo run -q -p vc-rvc --example compare_stream --release -- "test-assets\rvc-test\pack_woman1" "test-assets\rvc-test" "test-assets\speech.wav" --chunk-ms 300 --backend directml
 ```
 
 ### Usar a voz RVC pelo app
 
 1. Abra o app, vá na aba **Voz real (IA)** (passo 1) e clique em **Baixar modelos básicos (~740 MB)** — o download é verificado por SHA-256 e gravado em `%APPDATA%\VoiceChanger\models\_base\`.
 2. Coloque uma voz RVC em `%APPDATA%\VoiceChanger\models\rvc\<id>\` com `rvc.json` + o ONNX do gerador (o botão **Abrir pasta** mostra o caminho; depois clique em **Atualizar**). Use só vozes próprias/consentidas (veja a nota sobre o modelo `woman_1` abaixo).
-3. Selecione a voz em **Voz**. Em **Ajustes da voz (IA)** ficam o **Tom (transpose)**, o **Bloco de processamento** (padrão 100 ms) e o botão **Latência mínima**.
+3. Selecione a voz em **Voz**. Em **Ajustes da voz (IA)** ficam o **Tom (transpose)**, o **Bloco de processamento** (padrão **300 ms — recomendado**, modo qualidade; **100 ms — mínima** é o modo turbo) e o botão **Latência mínima**.
 4. No passo 2 escolha **Ouvir no meu fone/alto-falante** (para testar) ou **Usar como microfone…** e clique no botão verde **Ligar VoiceChanger** (~5–8 s para carregar e aquecer o RVC na primeira vez). O app mostra "✓ Voz IA ativa" com as estatísticas; se algo falhar, mostra "A voz IA caiu para os efeitos: …" e o áudio segue com os efeitos de voz.
 5. Para usar em call/jogo, escolha a opção de microfone virtual (VB-Cable) como descrito abaixo.
 
@@ -155,7 +173,7 @@ cargo run -q -p vc-rvc --example bench_chunks --release -- "test-assets\rvc-test
 
 - **"Fiquei sem som depois de instalar o VB-Cable"**: o instalador da VB-Audio costuma mudar a **saída padrão do Windows para o `CABLE Input`** (e a entrada para o `CABLE Output`). Aí o som do sistema vai para o cabo virtual e não sai em lugar nenhum. Solução: Configurações de Som → escolha seus alto-falantes/fones como **saída padrão** e o microfone real como **entrada padrão** (ou `Win+R` → `mmsys.cpl` → aba Reprodução/Gravação → "Definir como padrão"), e **reinicie o PC** para finalizar a instalação do driver. O app agora se protege disso: o botão "Ouvir no meu fone" escolhe um alto-falante/fone de verdade se o padrão do Windows for o `CABLE Input`, mostra "Vai tocar em: …" e o motor nunca captura o `CABLE Output`.
 - **"erro na captura de áudio: A buffer underrun or overrun occurred"**: é um `ErrorKind::Xrun` do cpal — um engasgo transitório de buffer (comum no arranque de microfones USB), não uma falha do motor. O stream continua rodando; o app agora **conta como "engasgos do dispositivo"** em "Avançado e diagnóstico" em vez de mostrar erro fatal.
-- **Voz IA áspera ou com cortes**: aumente o **Bloco de processamento** em "Ajustes da voz (IA)" (150–200 ms); veja se aparece fallback/underrun no status.
+- **Voz IA áspera, picotada ou com cortes**: use o bloco padrão **300 ms (recomendado)** em "Ajustes da voz (IA)", que dá 300 ms de contexto à esquerda + SOLA + crossfade de 40 ms; se ficar pior, teste 400–500 ms. O modo **100 ms (mínima)** é turbo (sem contexto) e prioriza latência. Veja no status se aparece fallback/underrun e ouça os WAVs gerados por `compare_stream` para julgar as emendas.
 
 ### Gerar o instalador (Inno Setup 6)
 
@@ -202,56 +220,62 @@ RMS entrada 0.0716 / saída 0.0599 | pico saída 0.705 | NaN/inf: 0
 - Com `--transpose 12`: razão mediana de f0 saída/entrada **1,96** (≈ +1 oitava), sem NaN, pico 0,853.
 - Em execuções seguintes (DirectML já aquecido/relógios altos), o mesmo clipe converteu em **2,30 s (0,37× tempo real)**.
 
-### RVC real — streaming em tempo real
+### RVC real — streaming em tempo real (modo qualidade + turbo)
 
-`bench_chunks` (bloco de 0,5 s a 48 kHz, 5 iterações):
-
-```
-CPU      : bloco 0 = 295 ms; blocos 1..4 = 286/310/289/291 ms   (média 294 ms)
-DirectML : bloco 0 = 3336 ms (aquecimento/compilação de kernels)
-           blocos 1..4 = 180/172/180/173 ms                     (média 176 ms)
-```
-
-→ DirectML é ~1,7× mais rápido no regime estável, mas tem ~3,3 s de aquecimento no 1º bloco; por isso o `spawn_rvc_stream` **aquece o pipeline no carregamento** antes de iniciar o worker (o fallback por underrun de startup disparava sem isso).
-
-**Overlap-add:** cada janela do processador tem `C + 20 ms` (carry do bloco anterior + bloco atual), e a saída de cada chamada é `blend(equal-power da cauda do bloco anterior com o início do bloco atual, 20 ms) + corpo do bloco atual`. O teste `equal_power_fade_curves_are_complementary` cobre as curvas de fade.
-
-**Custo por bloco com `vc-rvc` otimizado** (`bench_chunks`, DirectML, média estável de 5 blocos):
+`bench_chunks` (janela convertida a 48 kHz, 5 iterações). A janela é `contexto + lookahead + bloco`:
 
 ```
-bloco 100 ms: 66 ms/bloco  (último bloco: contentvec 17 | mel 3 | rmvpe 20 | gerador 57 | resamples 0,7 ms)  folga ~34 ms
-bloco 200 ms: 68 ms/bloco  (último bloco: contentvec 16 | mel 1 | rmvpe 12 | gerador 43 | resamples 0,4 ms)  folga ~132 ms
+CPU      : janela 500 ms: bloco 0 = 295 ms; blocos 1..4 = 286/310/289/291 ms   (média 294 ms)
+DirectML : janela 500 ms: bloco 0 = 3336 ms (aquecimento/compilação de kernels)
+           blocos 1..4 = 180/172/180/173 ms                     (média 176 ms; execução antiga)
 ```
 
-Distribuição de jitter em 25 blocos (mediana / máx, `vc-rvc` antes da otimização de dev, ~15 ms de folga extra no número): 100 ms → 84/123 ms; 150 ms → 101/138 ms; 200 ms → 118/133 ms. Ou seja, **100 ms tem folga média de ~34–40 ms** (sustentou 4 execuções de sonda sem underrun), **150/200 ms são mais conservadores**.
+→ DirectML é ~1,7× mais rápido no regime estável, mas tem aquecimento no 1º bloco (segundos); por isso o `spawn_rvc_stream` **aquece o pipeline no carregamento** com a mesma janela do streaming (o fallback por underrun de startup disparava sem isso).
 
-**Sonda `--rvc` — modo de latência mínima (bloco 100 ms, DSP neutro, DirectML, monitor desligado) — 3 execuções consecutivas:**
+**Custo de inferência por janela** (release, DirectML, média estável de 4 blocos; ~50–70 ms é o gerador, o resto é ContentVec + RMVPE + mel + resamples):
 
-```
-Neural  : Teste — woman_1 (RVC v2 40k) [DirectML (GPU)]
-Neural stats: frames=29 inferência_média=60.5 ms / 58.1 ms / 63.9 ms  fallback=não  underruns=0  erro=None
-Latência total estimada (callbacks + DSP + bloco/folga neural + inferência + buffers dos dispositivos):
-  290 ms / 286 ms / 286 ms   (callbacks ~4,6–5,0 ms; DSP 0 ms; bloco+folga 180 ms; inferência ~60 ms; disp. ~10 + ~32 ms)
-```
+| Bloco | Janela RVC | Inferência média | Orçamento do bloco | Folga |
+|------:|-----------:|-----------------:|-------------------:|------:|
+| 100 ms (turbo) | 120 ms | 65 ms | 100 ms | ~35 ms |
+| 150 ms | 460 ms | 83 ms | 150 ms | ~67 ms |
+| 200 ms | 520 ms | 89 ms | 200 ms | ~111 ms |
+| **300 ms (padrão)** | 640 ms | 89 ms (79–101 ms entre execuções) | 300 ms | ~210 ms |
+| 500 ms | 840 ms | 87 ms | 500 ms | ~413 ms |
 
-**Outros blocos testados na mesma sonda (DSP neutro, DirectML):**
+O custo do DirectML cresce pouco com a janela (640 ms de janela custam ~89 ms), então o bloco de 300 ms tem ~3× de folga para o worker. A janela de 1340 ms (bloco 1000 ms) ficou em ~122 ms (build dev). O ganho de qualidade vem do contexto, não de gastar mais tempo de GPU.
 
-```
-bloco 150 ms: frames=19  inferência 65,6 ms  fallback=não underruns=0  total estimado ~335 ms
-bloco 200 ms: frames=14  inferência 69,6 ms  fallback=não underruns=0  total estimado ~402 ms
-bloco 500 ms: frames=5   inferência ~130–170 ms  fallback=não underruns=0  total estimado ~660–790 ms
-```
+**Sonda `--rvc` (DSP neutro, DirectML, monitor desligado, 3 s, saída HDMI):**
 
-- **Modo mínimo**: ~286–290 ms estimados com **0 underruns, 0 xruns, fallback=não** em 3 execuções seguidas (29 blocos convertidos em 3 s). O total inclui ~42 ms de buffers/dispositivo (HDMI ~32 ms + entrada ~10 ms); com saída analógica/fone tende a ser menor. Não inclui os 20 ms de lookahead (~20 ms acima do exibido) nem os buffers de hardware além dos timestamps.
-- **Custo do DSP**: com preset de pitch/formant ativo, some ~31 ms de DSP (o botão **Latência mínima** aplica o preset Natural para zerar isso; um aviso aparece na seção quando o DSP atual adiciona latência).
-- **Folga de segurança**: com o overlap-add mas sem cushion, uma execução teve **1 underrun de 480 amostras (~10 ms)** porque o buffer de saída ficava com folga zero entre blocos (qualquer jitter de inferência maior que o do 1º bloco causa underrun). A folga de 80 ms antes do primeiro bloco resolveu: todas as execuções seguintes ficaram com 0 underruns.
-- O `--rvc` sem aquecimento falhou como esperado (1,7 s/bloco no 1º uso → fallback automático para DSP em ~3 s, que é o comportamento desejado do fallback).
+| Bloco | neural (bloco + folga + lookahead) | inferência média | total estimado | blocos em 3 s | underruns | fallback |
+|------:|----------------------------------:|-----------------:|---------------:|--------------:|----------:|:--------:|
+| 100 ms (turbo) | 200 ms | 48,2 ms | 289 ms | 29 | 0 | não |
+| 150 ms | 250 ms | 83,8 ms | 382 ms | 19 | 0 | não |
+| 200 ms | 310 ms | 72,1 ms | 433 ms | 14 | 0 | não |
+| **300 ms (padrão)** | 420 ms | 97,2 ms | 561 ms | 9 | 0 | não |
+| 500 ms | 620 ms | 107,0 ms | 767 ms | 5 | 0 | não |
+
+- O valor "neural" já soma bloco + folga de 80 ms + lookahead (20 ms no turbo, 40 ms no modo qualidade). O total = callbacks (~3,5–8,6 ms) + DSP (0) + neural + inferência + buffers/dispositivo (~10 ms entrada + ~32 ms saída HDMI). O SOLA desloca o bloco novo em até 10 ms (média ~5,6 ms no teste offline), então o total real do modo padrão fica em torno de ~0,57 s (a UI arredonda para ~0,6 s).
+- **Custo do DSP**: com preset de pitch/formant ativo, some ~31 ms de DSP (o botão **Latência mínima** aplica o preset Natural para zerar isso; um aviso aparece quando o DSP atual adiciona latência).
+- **Folga de segurança**: com o overlap-add mas sem cushion, uma execução antiga teve **1 underrun de 480 amostras (~10 ms)** porque o buffer de saída ficava com folga zero entre blocos. A folga de 80 ms antes do primeiro bloco resolveu: **0 underruns** nas cinco configurações acima (inclusive 150 e 200 ms, que agora também usam contexto de 300 ms à esquerda — a inferência de ~72–84 ms cabe no orçamento de 150/200 ms).
+- O `--rvc` sem aquecimento falhava como esperado (1,7 s/bloco no 1º uso → fallback automático para DSP em ~3 s).
+
+**Comparação offline com o mesmo WAV** (`compare_stream`, `test-assets\speech.wav`, 6,12 s, DirectML, bloco 300 ms): distância espectral log (dB, FFT 512 com Hann, passos de 5 ms) contra a conversão do arquivo inteiro, depois de desfazer o lookahead e o shift SOLA; "emendas" = quadros cuja janela toca a região de blend de 40 ms. Quanto menor, mais perto do inteiro:
+
+| Variante (bloco 300 ms) | Corpo: mediana / p95 | Emendas: mediana / p95 / pior |
+|---|---|---|
+| `antigo` (sem contexto, L = 20 ms, sem SOLA) | 10,2 / 17,3 dB | 11,4 / 29,0 / 41,4 dB |
+| `contexto` (contexto 300 ms + L = 40 ms, sem SOLA) | 9,5 / 14,2 dB | 9,9 / 16,1 / 18,5 dB |
+| `novo` (contexto + SOLA 10 ms + crossfade por correlação) | 9,6 / 13,9 dB | 9,6 / 14,8 / 16,3 dB |
+
+O contexto à esquerda é o que mais aproxima as emendas do corpo; o SOLA reduz a p95 (16,1 → 14,8 dB) e o pior caso (18,5 → 16,3 dB) nas emendas. No turbo (bloco 100 ms, sem contexto/SOLA), o mesmo teste dá 11,5 dB de mediana no corpo e 12,2 dB nas emendas (p95 ~25 dB): a janela de 120 ms piora o RVC como um todo, não só nas emendas — por isso o ponto de partida agora é 300 ms e o turbo virou opção explícita.
+
+WAVs para escutar (mesma voz, mesmo texto): `test-assets\stream-compare\speech_{inteiro,antigo,contexto,novo}.wav` (bloco 300 ms) e `test-assets\stream-compare-100\...` (bloco 100 ms). Esses números são objetivos; naturalidade e timbre finais ainda pedem escuta humana, com atenção às vogais longas.
 
 ## Limitações conhecidas
 
-- **RVC em tempo real é MVP**: no modo de latência mínima (bloco 100 ms, preset Natural, DirectML) o total estimado é **~286–290 ms** (piso atual: 100 ms de bloco + 80 ms de folga + ~60 ms de inferência + ~42 ms de buffers/dispositivo + 20 ms de lookahead). É adequado para calls; para jogos competitivos, o caminho só-DSP (~0–31 ms) continua sendo o de menor latência. O bloco de 100 ms tem pouco contexto (janela de 120 ms) e a qualidade da voz nesse modo **não foi avaliada de ouvido** — se soar áspera/instável, aumente o bloco (150–500 ms) no seletor; o modo 500 ms tinha ~0,66 s de total estimado.
+- **RVC em tempo real é MVP**: o modo padrão (bloco 300 ms, preset Natural, DirectML) tem total estimado **~0,56–0,57 s** (bloco 300 + folga 80 + lookahead 40 + inferência ~90–97 ms + ~42 ms de buffers/dispositivo + ~4 ms de callbacks), mais até 10 ms de SOLA. O modo turbo (100 ms, sem contexto) fica em **~0,29 s** (piso: bloco 100 + folga 80 + lookahead 20 + ~48–65 ms de inferência + buffers), mas soa pior de forma global. É adequado para calls; para jogos competitivos, o caminho só-DSP (~0–31 ms) continua sendo o de menor latência. A qualidade da voz **não foi avaliada por escuta humana** até agora — compare os WAVs do `compare_stream` e o status de fallback/underrun no app.
 - **RVC — formato suportado**: apenas geradores RVC v2 com `f0` verdadeiro, `content_dim = 768`, taxa de saída múltipla de 100 Hz × hop (`hop_length = sample_rate/100`) e a assinatura ONNX `phone, phone_lengths, pitch, pitchf, ds, rnd → audio`. Modelos v1 (256), sem pitch (nono) e com outros nomes de entrada não são aceitos. **Sem FAISS retrieval index** (o timbre vem só do gerador). Sem fp16. Reamostragem linear (não mastering-grade). O modelo é carregado inteiro (3 sessões ONNX, ~1,1 GB de pesos; ~2 GB de RAM no total).
-- **Qualidade do RVC não foi avaliada de ouvido**: validei com métricas (envelope, f0, centroide, duração) num TTS sintético, não com escuta humana nem com voz real. Escute `test-assets\out_woman1.wav` / `out_woman1_up12.wav` para julgar.
+- **Qualidade do RVC foi avaliada só com métricas**: validei com envelope, f0, centroide e distância espectral contra a conversão do arquivo inteiro (num TTS), não com escuta humana nem com voz real. Escute `test-assets\stream-compare\speech_{inteiro,antigo,contexto,novo}.wav`, `test-assets\out_woman1.wav` / `out_woman1_up12.wav` para julgar.
 - **Voz de teste**: `woman_1.onnx` veio de `ozada/onnx_rvc` (repositório com licença MIT, mas a origem/consentimento da voz não é verificada) — usar apenas para testes locais; não é baixada nem embutida pelo app. O app só baixa os modelos base (ContentVec/RMVPE, repositórios com licença MIT); vozes precisam ser fornecidas pelo usuário com `license`/`consent` declarados.
 - **Modelo demo neural**: filtro sintético, não é conversão de voz.
 - **Qualidade DSP**: formant warper é PoC (pode soar levemente metálico em shifts grandes); pitch shifter delay-line tem artefatos em shifts grandes; reverb mono com decay fixo; processamento mono.
@@ -266,8 +290,8 @@ bloco 500 ms: frames=5   inferência ~130–170 ms  fallback=não underruns=0  t
 - **Fase 1 (feito)**: formant independente, EQ, drive/robot, reverb, presets em disco, hotkeys globais, config persistente, latência detalhada.
 - **Fase 2 (feito)**: VB-Cable embutido AS IS, detecção, instalação guiada, roteamento para `CABLE Input`, onboarding do `CABLE Output`, instalador Inno Setup (script).
 - **Fase 3 (feito)**: motor neural ONNX em streaming com worker e fallback automático, manifesto com licença/consentimento, demo embutido.
-- **Fase 4 (MVP feito)**: backend ONNX Runtime + DirectML, pipeline RVC ONNX completo (ContentVec + RMVPE + gerador), streaming em blocos de 0,5 s com fallback automático, downloader dos modelos base com SHA-256, UI de vozes/transpose/status, exemplos offline e de benchmark.
-- **Próximos passos**: paralelizar ContentVec e RMVPE por bloco (~15 ms de ganho), folga adaptativa e blocos <100 ms com modelo causal/streaming para atacar o piso de ~0,29 s; catálogo curado de vozes com licença/consentimento claros (download opcional pelo app); fp16/DirectML e cache de sessões; bandeja do sistema; gerar/validar o instalador; assinatura do app.
+- **Fase 4 (MVP feito)**: backend ONNX Runtime + DirectML, pipeline RVC ONNX completo (ContentVec + RMVPE + gerador), streaming em blocos com fallback automático — agora com bloco padrão de 300 ms, contexto à esquerda de 300 ms, lookahead de 20–40 ms, SOLA de 10 ms e crossfade por correlação (turbo de 100 ms sem contexto) —, downloader dos modelos base com SHA-256, UI de vozes/transpose/status, exemplos offline, de benchmark e de comparação de streaming.
+- **Próximos passos**: escuta humana dos WAVs do `compare_stream` e ajuste fino dos parâmetros (tamanho do contexto, janela SOLA, crossfade); paralelizar ContentVec e RMVPE por bloco; folga adaptativa e blocos <100 ms com modelo causal/streaming para atacar o piso de ~0,29 s; catálogo curado de vozes com licença/consentimento claros (download opcional pelo app); fp16/DirectML e cache de sessões; bandeja do sistema; gerar/validar o instalador; assinatura do app.
 
 ### Sobre um driver de microfone próprio
 

@@ -31,7 +31,11 @@ pub use download::{
 pub use pipeline::{
     RvcManifest, RvcModelEntry, RvcPipeline, RvcStageTimes, discover_rvc_models, find_rvc_model,
 };
-pub use stream::{DEFAULT_CHUNK_MS, RvcStreamOptions, spawn_rvc_stream};
+pub use stream::{
+    CONTEXT_MS, DEFAULT_CHUNK_MS, MAX_CHUNK_MS, MAX_LOOKAHEAD_MS, MIN_CHUNK_MS, MIN_LOOKAHEAD_MS,
+    PREFILL_CUSHION_MS, RvcStreamOptions, SOLA_SEARCH_MS, StreamPlan, StreamProcessor,
+    best_alignment, spawn_rvc_stream, stream_plan,
+};
 
 /// Folder (under `<models_root>/rvc/`) containing one `<id>/` folder per voice.
 pub const RVC_DIR: &str = "rvc";

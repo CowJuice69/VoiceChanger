@@ -159,7 +159,9 @@ impl VoiceChangerApp {
         let base_ready = vc_rvc::base_models_ready(&models_root.join(vc_rvc::BASE_DIR));
         let rvc_models = vc_rvc::discover_rvc_models(&models_root);
         let rvc_transpose = settings.rvc_transpose.clamp(-12.0, 12.0);
-        let rvc_chunk_ms = settings.rvc_chunk_ms.map(|ms| ms.clamp(200, 1500));
+        let rvc_chunk_ms = settings
+            .rvc_chunk_ms
+            .map(|ms| ms.clamp(vc_rvc::MIN_CHUNK_MS, vc_rvc::MAX_CHUNK_MS));
         let mut rvc_notice = None;
         let mut rvc_selected = settings.rvc_model.clone();
         if let Some(selected) = rvc_selected.clone()
@@ -593,7 +595,7 @@ impl VoiceChangerApp {
             ui.selectable_value(
                 &mut self.rvc_tab,
                 true,
-                egui::RichText::new("Voz real (IA) (~0,3 s)").size(15.0),
+                egui::RichText::new("Voz real (IA) (~0,6 s)").size(15.0),
             );
         });
         if self.rvc_tab != previous_tab && !self.rvc_tab && self.rvc_selected.is_some() {
@@ -675,8 +677,9 @@ impl VoiceChangerApp {
 
     fn ui_ai_tab(&mut self, ui: &mut egui::Ui) {
         ui.small(
-            "Transforma sua voz em outra voz usando IA local (RVC). Leva ~0,3 s no modo mais rápido; \
-             para latência mínima use \"Efeitos de voz\".",
+            "Transforma sua voz em outra voz usando IA local (RVC). O modo padrão prioriza \
+             qualidade (~0,6 s de atraso); para latência mínima use \"Efeitos de voz\" ou o \
+             botão \"Latência mínima\".",
         );
 
         // Modelos básicos (ContentVec + RMVPE)
@@ -811,10 +814,10 @@ impl VoiceChangerApp {
                         .width(130.0)
                         .show_ui(ui, |ui| {
                             for option in [100u32, 150, 200, 250, 300, 400, 500, 750, 1000] {
-                                let label = if option == 100 {
-                                    "100 ms (mínima)".to_string()
-                                } else {
-                                    format!("{option} ms")
+                                let label = match option {
+                                    100 => "100 ms (mínima)".to_string(),
+                                    300 => "300 ms (recomendado)".to_string(),
+                                    other => format!("{other} ms"),
                                 };
                                 ui.selectable_value(&mut new_ms, option, label);
                             }
@@ -828,7 +831,9 @@ impl VoiceChangerApp {
                     }
                 });
                 ui.small(
-                    "Menor = mais rápido; maior = mais estável e com melhor qualidade de voz.",
+                    "Menor = menos atraso (modo turbo, sem contexto extra); maior = mais \
+                     contexto e qualidade. Blocos de 150 ms ou mais usam 300 ms de contexto à \
+                     esquerda e alinhamento SOLA automático entre blocos.",
                 );
 
                 if ui
@@ -846,7 +851,8 @@ impl VoiceChangerApp {
                     self.shared.params.store(&self.params);
                     self.mark_dirty();
                     self.rvc_notice = Some(
-                        "Modo latência mínima ativado: bloco de 100 ms e efeitos neutros."
+                        "Modo latência mínima ativado: bloco de 100 ms (turbo, sem contexto) e \
+                         efeitos neutros."
                             .to_string(),
                     );
                     if self.engine.is_some() {
@@ -1424,7 +1430,7 @@ impl VoiceChangerApp {
         ));
         if neural_ms > 0.0 {
             ui.small(format!(
-                "Neural estimado: ~{neural_ms:.1} ms (bloco + folga) + ~{neural_inference_ms:.1} ms de inferência média (+ ~20 ms de lookahead no RVC)"
+                "Neural estimado: ~{neural_ms:.1} ms (bloco + folga + lookahead) + ~{neural_inference_ms:.1} ms de inferência média (+ até 10 ms de SOLA no RVC)"
             ));
         }
         ui.small(device_text);
