@@ -85,6 +85,20 @@ const WINDOW_UNIT_MS: u32 = 20;
 /// Safety cushion of silence emitted before the first real chunk so that
 /// inference-time jitter between chunks does not starve the audio callback (ms).
 pub const PREFILL_CUSHION_MS: u32 = 80;
+/// RMS level below which a streaming window is treated as silence (about
+/// -55 dBFS). Silent windows bypass the generator: very short windows (the
+/// 100 ms turbo mode, with no left context) turn pure silence into a faint
+/// hiss, and skipping them keeps pauses silent (and saves inference).
+pub const SILENCE_RMS: f32 = 0.0018;
+
+/// True when the RMS of a streaming window is below [`SILENCE_RMS`].
+pub fn is_silent_window(window: &[f32]) -> bool {
+    if window.is_empty() {
+        return true;
+    }
+    let sum_sq: f64 = window.iter().map(|&x| (x as f64) * (x as f64)).sum();
+    (sum_sq / window.len() as f64).sqrt() < SILENCE_RMS as f64
+}
 
 fn round_to_10(ms: u32) -> u32 {
     ((ms + 5) / 10) * 10
@@ -406,6 +420,12 @@ pub fn spawn_rvc_stream(
         let transpose = f32::from_bits(worker_transpose.load(Ordering::Relaxed));
         processor
             .process(frame, |window| {
+                if is_silent_window(window) {
+                    // Silent window: bypass ContentVec/RMVPE/generator so the
+                    // pauses stay silent (turbo windows otherwise emit a faint
+                    // hiss on pure silence) and skip the inference cost.
+                    return Ok(vec![0.0_f32; window.len()]);
+                }
                 pipeline.convert(window, engine_rate, transpose)
             })
             .map_err(|err| NeuralError(err.to_string()))
@@ -702,6 +722,22 @@ mod tests {
         let mut processor = StreamProcessor::new(plan);
         let mut short = vec![0.0_f32; plan.chunk_samples - 1];
         let _ = processor.process(&mut short, |window| Ok(window.to_vec()));
+    }
+
+    #[test]
+    fn silent_windows_are_detected_by_rms() {
+        assert!(is_silent_window(&[]));
+        assert!(is_silent_window(&vec![0.0_f32; 4800]));
+        // Very low-level noise (~ -73 dBFS RMS) still counts as silence.
+        let hiss: Vec<f32> = (0..4800)
+            .map(|i| 0.0003 * (i as f32 * 0.37).sin())
+            .collect();
+        assert!(is_silent_window(&hiss));
+        // A quiet audible tone (~ -37 dBFS RMS) is not silence.
+        let tone: Vec<f32> = (0..4800)
+            .map(|i| 0.02 * (i as f32 * 0.1).sin())
+            .collect();
+        assert!(!is_silent_window(&tone));
     }
 
     #[test]

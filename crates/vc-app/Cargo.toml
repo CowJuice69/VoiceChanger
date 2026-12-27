@@ -17,6 +17,12 @@ winresource = "0.1"
 [dependencies]
 eframe.workspace = true
 global-hotkey.workspace = true
+rfd = "0.18"
+serde.workspace = true
+serde_json = "1"
+sha2 = "0.11"
+ureq = "2"
+zip = "9"
 vc-audio = { path = "../vc-audio" }
 vc-cable = { path = "../vc-cable" }
 vc-neural = { path = "../vc-neural" }

@@ -74,9 +74,9 @@ No AI model is embedded in the executable. When you click "Download base models"
 
 ## 5. Rust libraries in the executable
 
-- **Scope:** 311 third-party crates reached through normal runtime dependencies for `x86_64-pc-windows-msvc` (`cargo tree -p vc-app --target x86_64-pc-windows-msvc -e normal`), plus the internal workspace crates (`vc-*`, this project's MIT license).
-- **Licenses:** as declared in each crate's `Cargo.toml` `license` field for the `Cargo.lock` versions (0.6.0-beta.1), listed below. Where `OR` or `/` appears, the crate is offered under any of the listed licenses; where `AND` appears, all apply. **216 of the 311 crates** use the MIT/Apache-2.0 dual choice. The rest include MIT, Apache-2.0 (11 crates, e.g. `cpal`, `winit`, `accesskit_winit`), ISC, BSD-2/3-Clause, Zlib, Unicode-3.0 (`icu_*`, `zerovec` etc.), Unlicense (e.g. `byteorder`, `memchr`), BSL-1.0 (`clipboard-win`, `error-code`), CDLA-Permissive-2.0 (`webpki-roots`) and bzip2-1.0.6 (`libbz2-rs-sys`). One crate offers the choice `Apache-2.0 OR GPL-2.0-only` (`self_cell`), for which Apache-2.0 applies. No copyleft obligation applies to the executable.
-- **Full texts:** each crate is published on https://crates.io with its own `LICENSE` file; the sources are in the Cargo cache (`%USERPROFILE%\.cargo\registry\src\`). The standard license texts are reproduced in [§7](#7-license-texts-and-copyright-notices); the per-crate license texts and copyright notices (565 third-party crates from `Cargo.lock`, including build, proc-macro and dev dependencies) are in [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md), generated with `cargo about`.
+- **Scope:** 304 third-party crates reached through normal runtime dependencies for `x86_64-pc-windows-msvc` (`cargo tree -p vc-app --target x86_64-pc-windows-msvc -e normal`), listed in §5.2, plus the 8 internal workspace crates (`vc-*`, this project's MIT license).
+- **Licenses:** as declared in each crate's `Cargo.toml` `license` field for the `Cargo.lock` versions (0.6.0-beta.1), listed below. Where `OR` or `/` appears, the crate is offered under any of the listed licenses; where `AND` appears, all apply. **216 of the 304 crates** use the MIT/Apache-2.0 dual choice (185 as `MIT OR Apache-2.0`, 31 as `Apache-2.0 OR MIT`). The rest include MIT (17 crates), Apache-2.0 (11 crates, e.g. `cpal`, `winit`, `accesskit_winit`), Unicode-3.0 (`icu_*`, `zerovec` etc.), ISC, BSD-2/3-Clause, Zlib, Unlicense (e.g. `byteorder`, `memchr`), BSL-1.0 (`clipboard-win`, `error-code`), CDLA-Permissive-2.0 (`webpki-roots`) and other permissive licenses listed in §5.2. One crate offers the choice `Apache-2.0 OR GPL-2.0-only` (`self_cell`), for which Apache-2.0 applies. No copyleft obligation applies to the executable.
+- **Full texts:** each crate is published on https://crates.io with its own `LICENSE` file; the sources are in the Cargo cache (`%USERPROFILE%\.cargo\registry\src\`). The standard license texts are reproduced in [§7](#7-license-texts-and-copyright-notices); the per-crate license texts and copyright notices (567 third-party crates from `Cargo.lock`, including build, proc-macro and dev dependencies) are in [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md), generated with `cargo about`.
 
 ### 5.1 Main direct dependencies
 
@@ -94,6 +94,7 @@ No AI model is embedded in the executable. When you click "Download base models"
 | `tract`, `tract-onnx` | 0.23.12 | MIT OR Apache-2.0 | https://github.com/sonos/tract |
 | `ndarray` | 0.17.2 | MIT OR Apache-2.0 | https://github.com/rust-ndarray/ndarray |
 | `ureq` | 2.12.1 | MIT OR Apache-2.0 | https://github.com/algesten/ureq |
+| `rfd` (native file dialogs in the Converter tab) | 0.18.0 | MIT | https://github.com/PolyMeilex/rfd |
 | `serde`, `serde_json` | 1.0.230 / 1.0.157 | MIT OR Apache-2.0 | https://github.com/serde-rs |
 | `flate2` | 1.1.11 | MIT OR Apache-2.0 | https://github.com/rust-lang/flate2-rs |
 | `rustls` / `ring` / `webpki-roots` (downloader TLS) | 0.23.49 / 0.17.14 / 0.26.11 + 1.0.12 | Apache-2.0 OR ISC OR MIT / Apache-2.0 AND ISC / CDLA-Permissive-2.0 | https://github.com/rustls · https://github.com/briansmith/ring · https://github.com/rustls/webpki-roots |
@@ -117,11 +118,11 @@ No AI model is embedded in the executable. When you click "Download base models"
 | arrayvec | 0.7.9 | MIT OR Apache-2.0 |
 | ash | 0.38.0+1.3.281 | MIT OR Apache-2.0 |
 | base64 | 0.22.1 | MIT OR Apache-2.0 |
-| bitflags | 2.13.2 | MIT OR Apache-2.0 |
 | bit-set | 0.10.0 | Apache-2.0 OR MIT |
 | bit-set | 0.11.1 | Apache-2.0 OR MIT |
 | bit-vec | 0.10.2 | Apache-2.0 OR MIT |
 | bit-vec | 0.9.1 | Apache-2.0 OR MIT |
+| bitflags | 2.13.2 | MIT OR Apache-2.0 |
 | block-buffer | 0.12.3 | MIT OR Apache-2.0 |
 | boow | 0.1.3 | MIT |
 | bumpalo | 3.20.4 | MIT OR Apache-2.0 |
@@ -131,7 +132,7 @@ No AI model is embedded in the executable. When you click "Download base models"
 | byteorder-lite | 0.1.0 | Unlicense OR MIT |
 | bytes | 1.12.2 | MIT |
 | bzip2 | 0.6.1 | MIT OR Apache-2.0 |
-| cfg-if | 0.1.10 | MIT/Apache-2.0 |
+| cfg-if | 0.1.10 | MIT OR Apache-2.0 |
 | cfg-if | 1.0.5 | MIT OR Apache-2.0 |
 | chacha20 | 0.10.2 | MIT OR Apache-2.0 |
 | cipher | 0.5.3 | MIT OR Apache-2.0 |
@@ -139,8 +140,8 @@ No AI model is embedded in the executable. When you click "Download base models"
 | cmov | 0.5.4 | Apache-2.0 OR MIT |
 | codespan-reporting | 0.13.1 | Apache-2.0 |
 | color | 0.3.3 | Apache-2.0 OR MIT |
-| constant_time_eq | 0.6.2 | CC0-1.0 OR MIT-0 OR Apache-2.0 |
 | const-oid | 0.10.3 | Apache-2.0 OR MIT |
+| constant_time_eq | 0.6.2 | CC0-1.0 OR MIT-0 OR Apache-2.0 |
 | cpal | 0.18.2 | Apache-2.0 |
 | cpubits | 0.1.1 | MIT OR Apache-2.0 |
 | cpufeatures | 0.3.2 | MIT OR Apache-2.0 |
@@ -164,9 +165,9 @@ No AI model is embedded in the executable. When you click "Download base models"
 | ecolor | 0.38.1 | MIT OR Apache-2.0 |
 | eframe | 0.38.1 | MIT OR Apache-2.0 |
 | egui | 0.38.1 | MIT OR Apache-2.0 |
-| egui_system_font_provider | 0.38.1 | MIT OR Apache-2.0 |
 | egui-wgpu | 0.38.1 | MIT OR Apache-2.0 |
 | egui-winit | 0.38.1 | MIT OR Apache-2.0 |
+| egui_system_font_provider | 0.38.1 | MIT OR Apache-2.0 |
 | either | 1.19.0 | MIT OR Apache-2.0 |
 | emath | 0.38.1 | MIT OR Apache-2.0 |
 | epaint | 0.38.1 | MIT OR Apache-2.0 |
@@ -178,11 +179,11 @@ No AI model is embedded in the executable. When you click "Download base models"
 | fdeflate | 0.3.7 | MIT OR Apache-2.0 |
 | fearless_simd | 1.4.0 | Apache-2.0 OR MIT |
 | fearless_simd_macros | 0.1.0 | Apache-2.0 OR MIT |
-| filetime | 0.2.30 | MIT/Apache-2.0 |
+| filetime | 0.2.30 | MIT OR Apache-2.0 |
 | flate2 | 1.1.11 | MIT OR Apache-2.0 |
 | foldhash | 0.2.0 | Zlib |
-| fontique | 0.13.0 | Apache-2.0 OR MIT |
 | font-types | 0.12.7 | MIT OR Apache-2.0 |
+| fontique | 0.13.0 | Apache-2.0 OR MIT |
 | form_urlencoded | 1.2.3 | MIT OR Apache-2.0 |
 | getrandom | 0.2.17 | MIT OR Apache-2.0 |
 | getrandom | 0.4.4 | MIT OR Apache-2.0 |
@@ -191,7 +192,7 @@ No AI model is embedded in the executable. When you click "Download base models"
 | glow | 0.17.0 | MIT OR Apache-2.0 OR Zlib |
 | glutin_wgl_sys | 0.6.1 | Apache-2.0 |
 | gpu-allocator | 0.28.0 | MIT OR Apache-2.0 |
-| guillotiere | 0.7.0 | MIT/Apache-2.0 |
+| guillotiere | 0.7.0 | MIT OR Apache-2.0 |
 | half | 2.7.1 | MIT OR Apache-2.0 |
 | harfrust | 0.15.0 | MIT |
 | hashbrown | 0.16.1 | MIT OR Apache-2.0 |
@@ -214,7 +215,7 @@ No AI model is embedded in the executable. When you click "Download base models"
 | itertools | 0.15.0 | MIT OR Apache-2.0 |
 | itoa | 1.0.19 | MIT OR Apache-2.0 |
 | keyboard-types | 0.8.3 | MIT OR Apache-2.0 |
-| khronos-egl | 6.0.0 | MIT/Apache-2.0 |
+| khronos-egl | 6.0.0 | MIT OR Apache-2.0 |
 | kurbo | 0.13.2 | Apache-2.0 OR MIT |
 | lazy_static | 1.5.1 | MIT OR Apache-2.0 |
 | libbz2-rs-sys | 0.2.8 | bzip2-1.0.6 |
@@ -227,8 +228,8 @@ No AI model is embedded in the executable. When you click "Download base models"
 | lock_api | 0.4.14 | MIT OR Apache-2.0 |
 | log | 0.4.35 | MIT OR Apache-2.0 |
 | lzma-rust2 | 0.26.1 | Apache-2.0 |
-| maplit | 1.0.2 | MIT/Apache-2.0 |
-| matrixmultiply | 0.3.11 | MIT/Apache-2.0 |
+| maplit | 1.0.2 | MIT OR Apache-2.0 |
+| matrixmultiply | 0.3.11 | MIT OR Apache-2.0 |
 | memchr | 2.8.4 | Unlicense OR MIT |
 | memmap2 | 0.9.12 | MIT OR Apache-2.0 |
 | metrics | 0.24.6 | MIT |
@@ -279,20 +280,21 @@ No AI model is embedded in the executable. When you click "Download base models"
 | rand_distr | 0.6.0 | MIT OR Apache-2.0 |
 | range-alloc | 0.1.5 | MIT OR Apache-2.0 |
 | rapidhash | 4.5.1 | MIT OR Apache-2.0 |
-| rawpointer | 0.2.1 | MIT/Apache-2.0 |
 | raw-window-handle | 0.6.2 | MIT OR Apache-2.0 OR Zlib |
+| rawpointer | 0.2.1 | MIT OR Apache-2.0 |
 | read-fonts | 0.46.0 | MIT OR Apache-2.0 |
 | renderdoc-sys | 1.1.0 | MIT OR Apache-2.0 |
+| rfd | 0.18.0 | MIT |
 | ring | 0.17.14 | Apache-2.0 AND ISC |
 | ringbuf | 0.6.1 | MIT OR Apache-2.0 |
-| rustc-hash | 1.1.0 | Apache-2.0/MIT |
+| rustc-hash | 1.1.0 | Apache-2.0 OR MIT |
 | rustc-hash | 2.1.5 | Apache-2.0 OR MIT |
 | rustfft | 6.4.1 | MIT OR Apache-2.0 |
 | rustls | 0.23.49 | Apache-2.0 OR ISC OR MIT |
 | rustls-pki-types | 1.16.0 | MIT OR Apache-2.0 |
 | rustls-webpki | 0.103.17 | ISC |
 | rustversion | 1.0.23 | MIT OR Apache-2.0 |
-| same-file | 1.0.6 | Unlicense/MIT |
+| same-file | 1.0.6 | Unlicense OR MIT |
 | scopeguard | 1.2.0 | MIT OR Apache-2.0 |
 | self_cell | 1.3.0 | Apache-2.0 OR GPL-2.0-only |
 | serde | 1.0.230 | MIT OR Apache-2.0 |
@@ -309,7 +311,7 @@ No AI model is embedded in the executable. When you click "Download base models"
 | stable_deref_trait | 1.2.1 | MIT OR Apache-2.0 |
 | static_assertions | 1.1.0 | MIT OR Apache-2.0 |
 | strength_reduce | 0.2.4 | MIT OR Apache-2.0 |
-| string-interner | 0.20.0 | MIT/Apache-2.0 |
+| string-interner | 0.20.0 | MIT OR Apache-2.0 |
 | subtle | 2.6.1 | BSD-3-Clause |
 | syn | 2.0.119 | MIT OR Apache-2.0 |
 | syn | 3.0.10 | MIT OR Apache-2.0 |
@@ -335,9 +337,9 @@ No AI model is embedded in the executable. When you click "Download base models"
 | tract-onnx-opl | 0.23.12 | MIT OR Apache-2.0 |
 | tract-pulse-opl | 0.23.12 | MIT OR Apache-2.0 |
 | transpose | 0.2.3 | MIT OR Apache-2.0 |
+| type-map | 0.5.1 | MIT OR Apache-2.0 |
 | typed-path | 0.13.0 | MIT OR Apache-2.0 |
 | typeid | 1.0.3 | MIT OR Apache-2.0 |
-| type-map | 0.5.1 | MIT/Apache-2.0 |
 | typenum | 1.20.1 | MIT OR Apache-2.0 |
 | unicode-general-category | 1.1.0 | Apache-2.0 |
 | unicode-ident | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 |
@@ -348,24 +350,16 @@ No AI model is embedded in the executable. When you click "Download base models"
 | untrusted | 0.9.0 | ISC |
 | ureq | 2.12.1 | MIT OR Apache-2.0 |
 | url | 2.5.9 | MIT OR Apache-2.0 |
-| utf_types | 1.0.0 | Apache-2.0 OR MIT |
 | utf8_iter | 1.1.0 | Apache-2.0 OR MIT |
+| utf_types | 1.0.0 | Apache-2.0 OR MIT |
 | uuid | 1.30.0 | Apache-2.0 OR MIT |
-| vc-app | 0.6.0-beta.1 | MIT |
-| vc-audio | 0.6.0-beta.1 | MIT |
-| vc-cable | 0.6.0-beta.1 | MIT |
-| vc-dsp | 0.6.0-beta.1 | MIT |
-| vc-neural | 0.6.0-beta.1 | MIT |
-| vc-ort | 0.6.0-beta.1 | MIT |
-| vc-presets | 0.6.0-beta.1 | MIT |
-| vc-rvc | 0.6.0-beta.1 | MIT |
 | vello_common | 0.4.0 | Apache-2.0 OR MIT |
 | vello_cpu | 0.4.0 | Apache-2.0 OR MIT |
 | walkdir | 3.1.1 | Unlicense OR MIT |
+| web-time | 1.1.0 | MIT OR Apache-2.0 |
 | webbrowser | 1.2.9 | MIT OR Apache-2.0 |
 | webpki-roots | 0.26.11 | CDLA-Permissive-2.0 |
 | webpki-roots | 1.0.12 | CDLA-Permissive-2.0 |
-| web-time | 1.1.0 | MIT OR Apache-2.0 |
 | wgpu | 30.0.2 | MIT OR Apache-2.0 |
 | wgpu-core | 30.0.2 | MIT OR Apache-2.0 |
 | wgpu-core-deps-windows-linux-android | 30.0.2 | MIT OR Apache-2.0 |
@@ -374,8 +368,6 @@ No AI model is embedded in the executable. When you click "Download base models"
 | wgpu-types | 30.0.2 | MIT OR Apache-2.0 |
 | winapi-util | 0.1.11 | Unlicense OR MIT |
 | windows | 0.62.2 | MIT OR Apache-2.0 |
-| windows_x86_64_msvc | 0.52.6 | MIT OR Apache-2.0 |
-| windows_x86_64_msvc | 0.53.1 | MIT OR Apache-2.0 |
 | windows-collections | 0.3.2 | MIT OR Apache-2.0 |
 | windows-core | 0.62.2 | MIT OR Apache-2.0 |
 | windows-future | 0.3.2 | MIT OR Apache-2.0 |
@@ -394,6 +386,8 @@ No AI model is embedded in the executable. When you click "Download base models"
 | windows-targets | 0.52.6 | MIT OR Apache-2.0 |
 | windows-targets | 0.53.5 | MIT OR Apache-2.0 |
 | windows-threading | 0.2.1 | MIT OR Apache-2.0 |
+| windows_x86_64_msvc | 0.52.6 | MIT OR Apache-2.0 |
+| windows_x86_64_msvc | 0.53.1 | MIT OR Apache-2.0 |
 | winit | 0.30.13 | Apache-2.0 |
 | writeable | 0.6.4 | Unicode-3.0 |
 | yoke | 0.8.4 | Unicode-3.0 |
@@ -414,7 +408,6 @@ No AI model is embedded in the executable. When you click "Download base models"
 | zstd | 0.14.6 | BSD-3-Clause |
 | zstd-safe | 8.5.0 | BSD-3-Clause |
 | zstd-sys | 2.2.1+zstd.1.6.0 | BSD-3-Clause AND BSD-2-Clause |
-
 ## 6. Development-only tools and components (not distributed)
 
 - **Python 3 + `onnx` + `numpy`** — used by `tools/gen_demo_model.py` to generate the bundled demo model (`crates/vc-neural/assets/demo/model.onnx`), created by this project (MIT). The Python libraries are not redistributed.
@@ -423,6 +416,16 @@ No AI model is embedded in the executable. When you click "Download base models"
 - **Windows SDK / DirectML headers** — used only to compile the bindings; the `microsoft/DirectML` repository (headers and samples) is MIT.
 - **Inno Setup** — used only if the installer is built (`installer/`); not part of the portable release.
 - **`git`, GitHub CLI/MCP** — development tools; not distributed.
+
+### 6.1 Optional converter pack (downloaded on demand, not part of the executable)
+
+The **Converter** tab can turn RVC v2 `.pth` models into ONNX. That needs Python and PyTorch, which are not shipped in `voicechanger.exe`: on first use the app downloads the optional **converter pack** (`VoiceChanger-Converter-Pack-0.6.0-beta.1-windows-x64.zip`, ~212 MB, pinned size + SHA-256) from the GitHub release into `%APPDATA%\VoiceChanger\converter\`. The pack is a separate download with its own `THIRD_PARTY_NOTICES.txt` and license files; it contains:
+
+- **Python 3.14.2 embeddable** (python.org) — Python Software Foundation License Version 2 (`python/LICENSE.txt`).
+- **RVC exporter modules** (`infer/lib/infer_pack/*.py`, vendored in `tools/converter/` from RVC-Project/Retrieval-based-Voice-Conversion-WebUI, branch 20240604) — MIT (see `tools/converter/RVC_LICENSE.txt`).
+- **PyTorch 2.16.0 CPU** — BSD-3-Clause; **NumPy 2.5.5** and **SciPy 1.18.1** — BSD-3-Clause (bundling OpenBLAS); **ONNX 1.24.0** — Apache-2.0; and transitive packages (`filelock`, `fsspec`, `jinja2`, `MarkupSafe`, `ml_dtypes`, `mpmath`, `networkx`, `protobuf`, `setuptools`, `sympy`, `typing_extensions`) under MIT / BSD-3-Clause / Apache-2.0 / PSF-2.0 — full texts in each `*.dist-info` folder inside the pack.
+
+The pack build script (`tools/build_converter_pack.py`) and the converter sources (`tools/converter/`) are part of this repository (MIT).
 
 ## 7. License texts and copyright notices
 
@@ -1114,7 +1117,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 ## 8. Per-crate license texts and copyright notices
 
-[`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md) is generated with `cargo about` (`cargo about generate --offline about.hbs -o THIRD_PARTY_LICENSES.md`, configuration in `about.toml`) and lists every crate in the workspace's dependency graph — 565 third-party crates (runtime, build, proc-macro and dev dependencies) plus the 8 `vc-*` project crates — with the full text of each license and the copyright line(s) found in the crate's license files. For crates that do not ship a license file (they declare the license only in `Cargo.toml`), the standard SPDX text from [§7](#7-license-texts-and-copyright-notices) applies.
+[`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md) is generated with `cargo about` (`cargo about generate --offline about.hbs -o THIRD_PARTY_LICENSES.md`, configuration in `about.toml`) and lists every crate in the workspace's dependency graph — 567 third-party crates (runtime, build, proc-macro and dev dependencies) plus the 8 `vc-*` project crates — with the full text of each license and the copyright line(s) found in the crate's license files. For crates that do not ship a license file (they declare the license only in `Cargo.toml`), the standard SPDX text from [§7](#7-license-texts-and-copyright-notices) applies.
 
 ## 9. Maintenance
 

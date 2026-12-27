@@ -79,7 +79,8 @@ generator ONNX: phone, phone_lengths, pitch, pitchf, ds, rnd → audio [1,1,2F*h
   - **Step 1 "Choose how your voice will sound"**: segmented tabs with badges (`Voice effects · fast` | `Real voice (AI) · ~0.6 s`, active tab with a green underline). In Effects: preset chips, advanced settings and "My presets" collapsed. In Real voice (AI): voice selector card (initial avatar, name + `AI` tag, metadata `RVC v2 · 40 kHz · license … · consent declared`; click opens the voice list + "Open folder"/"Refresh" inline), **Pitch (transpose)** with slider and value pill, **Processing block** field opening the blocks inline (`300 ms (recommended)`), context + SOLA tip next to the **"⚡ Minimum latency"** button, AI status strip (green "✓ AI voice active (DirectML (GPU))" with blocks/inference/failures, or amber fallback strip) and "Model technical details" collapsed.
   - **Step 2 "Choose where the sound goes"**: two radio cards with icons (headphones/microphone) — **"Listen on my headphones or speakers"** (shows the real target: explicit choice, Windows default, or the first real speaker when the default is `CABLE Input`; never the virtual cable) and **"Use as a microphone in Discord, OBS or games"** (shows "✓ VB-Cable installed" or, when missing, the disabled card with "⚠ Requires VB-Cable (free)" and the amber panel "To use it as a microphone, install VB-Cable (free) — it is required" with the guided install button). Selecting the virtual microphone shows the green "Virtual microphone ready" strip with `CABLE Output` instructions.
   - **Primary button** in a green gradient (or red "Turn Off VoiceChanger" while running) with a power icon, and a status line below: "All set · DirectML (GPU) · estimated latency ~0.56 s · AI takes ~5 s to load" (the estimate follows the chosen block; in Effects it shows the DSP latency) or, while running, "Capturing … playing on …".
-  - **Footer**: **"▸ Advanced & diagnostics — devices, latency, tests"** expands a card with output device, output checkbox, measurements (`ui_meters`), neural test model, hotkeys and data folder; shortcuts highlighted on the right. Responsive layout (minimum 660×720; cards and text adapt).
+  - **Converter tab** (third tab of Step 1): choose or drag & drop a `.pth` model (RVC v2 with f0, 40 or 48 kHz) — downloads the one-time converter pack (~212 MB) if needed, converts in the background and installs the voice — or install an `.onnx` generator directly (40/48 kHz, no pack needed). New voices are selected automatically in Real voice (AI).
+- **Footer**: **"▸ Advanced & diagnostics — devices, latency, tests"** expands a card with output device, output checkbox, measurements (`ui_meters`), neural test model, hotkeys and data folder; shortcuts highlighted on the right. Responsive layout (minimum 660×720; cards and text adapt).
   - **Language**: English by default, with an **EN | PT** toggle in the footer (Brazilian Portuguese); the choice is stored as `"language"` in `settings.json`. Built-in preset names are localized too (e.g. "Monster" / "Monstro"); notifications from lower-level components (devices, model loading) are in English.
   - States verified by screenshots: idle AI tab, voice and block menus open, Effects tab, virtual microphone selected, advanced expanded, **running with RVC** (green status, blocks converted, "Turn Off" CTA), narrow window, the **no-VB-Cable** state (amber pill, disabled microphone card and install panel) and the Portuguese toggle.
 - **VB-Cable**: detects `CABLE Input`/`CABLE Output` and also the multichannel endpoints `CABLE In 16ch`/`CABLE Out 16ch` (the canonical pair is preferred; the `16ch` endpoint is recognized as a virtual cable and is never treated as a "real speaker"), guided installation through the official VB-Audio installer (official package bundled AS IS), onboarding instructions and attribution (www.vb-cable.com, donationware, link to donate).
@@ -97,10 +98,12 @@ crates/
   vc-cable/    VB-Cable: detection (incl. CABLE In/Out 16ch), bundled official package, extraction and elevated setup — 5 tests
   vc-ort/      ONNX Runtime (ort 2.0): DirectML/CPU sessions and multi-input/output wrapper
   vc-neural/   ONNX streaming, worker, fallback, built-in demo — 11 tests
-  vc-rvc/      RVC ONNX: ContentVec, RMVPE (mel + decode), generator, streaming with context + SOLA + overlap-add, live transpose handle, downloader — 23 tests (1 network test ignored)
-  vc-app/      egui/eframe binary (main.rs + ui_kit.rs: theme/fonts/painted widgets + i18n.rs: EN/PT) — 2 tests
+  vc-rvc/      RVC ONNX: ContentVec, RMVPE (mel + decode), generator, streaming with context + SOLA + overlap-add, live transpose handle, silence bypass, downloader — 24 tests (1 network test ignored)
+  vc-app/      egui/eframe binary (main.rs + ui_kit.rs: theme/fonts/painted widgets + i18n.rs: EN/PT + converter.rs: Converter tab and converter pack) — 9 tests (1 ignored pack-download network test)
 docs/screenshots/  real app screenshots used in this README
 tools/gen_demo_model.py   demo neural model generator (Python + onnx + numpy)
+tools/converter/          converter pack sources: convert_pth.py + RVC exporter modules (MIT)
+tools/build_converter_pack.py  builds the optional converter pack zip (~212 MB)
 vendor/vb-cable/          official VBCABLE_Driver_Pack46.zip (AS IS) + license README
 installer/                VoiceChanger.iss, INFO-BEFORE.txt and build-installer.ps1 (Inno Setup 6)
 test-assets/              local test artifacts (gitignored — ~1 GB of downloaded models)
@@ -115,11 +118,14 @@ Requires stable Rust (tested with 1.100) and the MSVC toolchain on Windows.
 cargo run -p vc-app --release
 
 # tests (unit and light integration; does not use the large models)
-# current total: 75 tests passing (the network test is ignored by default; it was run with --ignored and passed)
+# current total: 83 tests passing (2 network tests are ignored by default)
 cargo test -p vc-dsp -p vc-presets -p vc-audio -p vc-cable -p vc-neural -p vc-rvc -p vc-app
 
 # network test ignored by default (downloads a small file from Hugging Face and validates SHA-256)
 cargo test -p vc-rvc -- --ignored download_verified_live_small_file
+
+# converter pack download test (ignored by default; downloads the ~212 MB zip from the GitHub release)
+cargo test -p vc-app -- --ignored downloads_and_extracts_pack_from_release
 
 # compare backends on the demo model (tract / ORT CPU / DirectML / auto)
 cargo run -q -p vc-neural --example probe_backend --release
@@ -140,6 +146,16 @@ cargo run -q -p vc-rvc --example bench_chunks --release -- "test-assets\rvc-test
 # compare the same WAV as a whole x in blocks (old, context, context + SOLA) and listen to the seams
 cargo run -q -p vc-rvc --example compare_stream --release -- "test-assets\rvc-test\pack_woman1" "test-assets\rvc-test" "test-assets\speech.wav" --chunk-ms 300 --backend directml
 ```
+
+### Building the converter pack (optional .pth -> ONNX)
+
+The Converter tab's `.pth` conversion needs Python + PyTorch, which are **not** part of `voicechanger.exe`. `tools/build_converter_pack.py` assembles the optional pack zip (Python embeddable + torch CPU + numpy/scipy/onnx + `tools/converter/`) from a Windows x64 Python that has those packages installed, plus the python.org embeddable zip:
+
+```powershell
+python tools\build_converter_pack.py --embed-zip python-3.14.2-embed-amd64.zip --out dist\VoiceChanger-Converter-Pack-0.6.0-beta.1-windows-x64.zip
+```
+
+The resulting size and SHA-256 are pinned in `crates/vc-app/src/converter.rs` (`PACK_SIZE`, `PACK_SHA256`) and the zip is attached to the GitHub release. At runtime the app downloads and verifies it into `%APPDATA%\VoiceChanger\converter\`, extracts it and runs `python\python.exe convert_pth.py --input <voice.pth> --output <generator.onnx> --meta <meta.json>` in a background thread (`CREATE_NO_WINDOW`), then installs `generator.onnx` + `rvc.json` under `models\rvc\<id>\`.
 
 ### Building the installer (Inno Setup 6)
 

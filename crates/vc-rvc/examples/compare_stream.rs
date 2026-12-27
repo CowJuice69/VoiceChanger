@@ -87,6 +87,9 @@ fn run_chunked(
         let mut frame = chunk.to_vec();
         processor
             .process(&mut frame, |window| {
+                if vc_rvc::is_silent_window(window) {
+                    return Ok(vec![0.0_f32; window.len()]);
+                }
                 let start = Instant::now();
                 let result = pipeline.convert(window, rate, 0.0);
                 convert_secs += start.elapsed().as_secs_f32();

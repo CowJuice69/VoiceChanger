@@ -4,10 +4,12 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod converter;
 mod i18n;
 mod ui_kit;
 
 use i18n::Lang;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::Ordering;
@@ -135,8 +137,86 @@ enum HotkeyAction {
     ToggleMonitor,
 }
 
+/// Tabs of the "Choose how your voice will sound" card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum VoiceTab {
+    Effects,
+    RealVoice,
+    Converter,
+}
+
+/// Model file chosen in the Converter tab.
+#[derive(Clone, Debug)]
+enum ConvFile {
+    /// RVC v2 `.pth` checkpoint (needs the converter pack).
+    Pth(PathBuf),
+    /// Already-exported ONNX generator.
+    Onnx(PathBuf),
+}
+
+impl ConvFile {
+    fn path(&self) -> &Path {
+        match self {
+            Self::Pth(path) | Self::Onnx(path) => path,
+        }
+    }
+
+    fn is_pth(&self) -> bool {
+        matches!(self, Self::Pth(_))
+    }
+}
+
+/// Result of a background `.pth` conversion + installation.
+struct ConvertedVoice {
+    id: String,
+    name: String,
+}
+
+/// State of the Converter tab (file, metadata fields, pack download and
+/// background `.pth` conversion).
+struct ConverterUi {
+    pack_installed: bool,
+    pack_downloading: bool,
+    pack_progress: Arc<Mutex<(String, u64, u64)>>,
+    pack_rx: Option<Receiver<Result<(), String>>>,
+    file: Option<ConvFile>,
+    name: String,
+    license: String,
+    consent: String,
+    /// Sample rate chosen for an imported `.onnx` generator.
+    onnx_rate: u32,
+    /// True while the background `.pth` conversion is running.
+    busy: bool,
+    convert_rx: Option<Receiver<Result<ConvertedVoice, String>>>,
+    status: Option<String>,
+    error: Option<String>,
+}
+
+impl ConverterUi {
+    fn new(data_dir: &Path) -> Self {
+        Self {
+            pack_installed: converter::pack_installed(data_dir),
+            pack_downloading: false,
+            pack_progress: Arc::new(Mutex::new((String::new(), 0, 0))),
+            pack_rx: None,
+            file: None,
+            name: String::new(),
+            license: String::new(),
+            consent: String::new(),
+            onnx_rate: 48_000,
+            busy: false,
+            convert_rx: None,
+            status: None,
+            error: None,
+        }
+    }
+}
+
 struct VoiceChangerApp {
     shared: Arc<SharedAudio>,
+    /// Which tab of the Step 1 card is open (Effects, Real voice (AI), Converter).
+    voice_tab: VoiceTab,
+    conv: ConverterUi,
     engine: Option<AudioEngine>,
     /// Pending background engine start (RVC model loading takes several
     /// seconds; it must never block the UI thread).
@@ -168,8 +248,6 @@ struct VoiceChangerApp {
     rvc_transpose: f32,
     rvc_chunk_ms: Option<u32>,
     rvc_notice: Option<String>,
-    /// Whether the main screen is showing the "Voz real (IA)" tab.
-    rvc_tab: bool,
     /// Whether the voice dropdown is expanded (inline list under the field).
     voice_menu_open: bool,
     /// Whether the processing-block dropdown is expanded.
@@ -271,7 +349,12 @@ impl VoiceChangerApp {
             });
         }
 
-        let rvc_tab = rvc_selected.is_some();
+        let voice_tab = if rvc_selected.is_some() {
+            VoiceTab::RealVoice
+        } else {
+            VoiceTab::Effects
+        };
+        let conv = ConverterUi::new(&data_dir);
 
         let params = settings.current.to_dsp();
         let selected_preset = settings
@@ -309,6 +392,8 @@ impl VoiceChangerApp {
 
         let mut app = Self {
             shared,
+            voice_tab,
+            conv,
             engine: None,
             engine_start_rx: None,
             engine_request: 0,
@@ -336,7 +421,6 @@ impl VoiceChangerApp {
             rvc_transpose,
             rvc_chunk_ms,
             rvc_notice,
-            rvc_tab,
             voice_menu_open: false,
             block_menu_open: false,
             advanced_open: false,
@@ -571,7 +655,7 @@ impl VoiceChangerApp {
 
     fn start_engine(&mut self) {
         let l = self.lang;
-        if self.rvc_tab && self.rvc_selected.is_none() {
+        if self.voice_tab == VoiceTab::RealVoice && self.rvc_selected.is_none() {
             self.notice = Some(
                 l.t(
                     "Choose an installed voice in \"Real voice (AI)\" or go back to \"Voice effects\" before turning it on.",
@@ -765,7 +849,9 @@ impl VoiceChangerApp {
     fn on_neural_changed(&mut self) {
         if self.neural_selected.is_some() {
             self.rvc_selected = None;
-            self.rvc_tab = false;
+            if self.voice_tab == VoiceTab::RealVoice {
+                self.voice_tab = VoiceTab::Effects;
+            }
         }
         self.mark_dirty();
         self.restart_engine_if_running();
@@ -884,7 +970,6 @@ impl VoiceChangerApp {
         );
         ui.add_space(8.0);
 
-        let previous_tab = self.rvc_tab;
         ui_kit::card_frame().show(ui, |ui| {
             // Segmented tab strip with speed badges.
             egui::Frame::new()
@@ -898,7 +983,7 @@ impl VoiceChangerApp {
                 })
                 .show(ui, |ui| {
                     let gap = 6.0;
-                    let tab_w = ((ui.available_width() - gap) / 2.0).floor();
+                    let tab_w = ((ui.available_width() - gap * 2.0) / 3.0).floor();
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = gap;
                         if ui_kit::tab_button(
@@ -906,30 +991,36 @@ impl VoiceChangerApp {
                             tab_w,
                             lt!(l, "Voice effects", "Efeitos de voz"),
                             lt!(l, "fast", "rápido"),
-                            !self.rvc_tab,
+                            self.voice_tab == VoiceTab::Effects,
                         )
                         .clicked()
                         {
-                            self.rvc_tab = false;
+                            self.set_voice_tab(VoiceTab::Effects);
                         }
                         if ui_kit::tab_button(
                             ui,
                             tab_w,
                             lt!(l, "Real voice (AI)", "Voz real (IA)"),
                             lt!(l, "~0.6 s", "~0,6 s"),
-                            self.rvc_tab,
+                            self.voice_tab == VoiceTab::RealVoice,
                         )
                         .clicked()
                         {
-                            self.rvc_tab = true;
+                            self.set_voice_tab(VoiceTab::RealVoice);
+                        }
+                        if ui_kit::tab_button(
+                            ui,
+                            tab_w,
+                            lt!(l, "Converter", "Conversor"),
+                            lt!(l, ".pth → .onnx", ".pth → .onnx"),
+                            self.voice_tab == VoiceTab::Converter,
+                        )
+                        .clicked()
+                        {
+                            self.set_voice_tab(VoiceTab::Converter);
                         }
                     });
                 });
-            if self.rvc_tab != previous_tab && !self.rvc_tab && self.rvc_selected.is_some() {
-                // Went back to Effects: turn the AI voice off (and restart the engine if needed).
-                self.rvc_selected = None;
-                self.on_rvc_changed();
-            }
             // Tab content with inner padding.
             egui::Frame::new()
                 .inner_margin(egui::Margin {
@@ -938,14 +1029,615 @@ impl VoiceChangerApp {
                     top: 10,
                     bottom: 10,
                 })
-                .show(ui, |ui| {
-                    if self.rvc_tab {
-                        self.ui_ai_tab(ui);
-                    } else {
-                        self.ui_effects_tab(ui);
-                    }
+                .show(ui, |ui| match self.voice_tab {
+                    VoiceTab::Effects => self.ui_effects_tab(ui),
+                    VoiceTab::RealVoice => self.ui_ai_tab(ui),
+                    VoiceTab::Converter => self.ui_converter_tab(ui),
                 });
         });
+    }
+
+    /// Switches the Step 1 tab. Leaving "Real voice (AI)" turns the AI voice off
+    /// (and restarts the engine in the background if needed), as before.
+    fn set_voice_tab(&mut self, tab: VoiceTab) {
+        if tab == self.voice_tab {
+            return;
+        }
+        let leaving_ai = self.voice_tab == VoiceTab::RealVoice;
+        self.voice_tab = tab;
+        if leaving_ai && self.rvc_selected.is_some() {
+            self.rvc_selected = None;
+            self.on_rvc_changed();
+        }
+    }
+
+    /// Selects a .pth/.onnx file in the Converter tab and fills the metadata
+    /// fields with sensible defaults.
+    fn set_converter_file(&mut self, path: PathBuf) {
+        let l = self.lang;
+        self.conv.error = None;
+        self.conv.status = None;
+        if !path.is_file() {
+            let p = path.display().to_string();
+            self.conv.error = Some(lf!(l, "File not found: {p}", "Ficheiro não encontrado: {p}"));
+            return;
+        }
+        let ext = path
+            .extension()
+            .and_then(|value| value.to_str())
+            .map(|value| value.to_ascii_lowercase())
+            .unwrap_or_default();
+        let kind = match ext.as_str() {
+            "pth" => ConvFile::Pth(path),
+            "onnx" => ConvFile::Onnx(path),
+            _ => {
+                self.conv.error = Some(
+                    lt!(
+                        l,
+                        "Choose an RVC .pth model or an .onnx generator.",
+                        "Escolha um modelo RVC .pth ou um generator .onnx."
+                    )
+                    .to_string(),
+                );
+                return;
+            }
+        };
+        let path = kind.path();
+        let stem = path
+            .file_stem()
+            .and_then(|value| value.to_str())
+            .unwrap_or("voice")
+            .to_string();
+        self.conv.name = stem;
+        self.conv.license = lt!(
+            l,
+            "Not stated in the model file — check the original model page",
+            "Não indicado no ficheiro do modelo — verifique a página original"
+        )
+        .to_string();
+        self.conv.consent = lt!(
+            l,
+            "Local model — I have permission to use this voice",
+            "Modelo local — tenho permissão para usar esta voz"
+        )
+        .to_string();
+        self.conv.onnx_rate = 48_000;
+        self.conv.file = Some(kind);
+    }
+
+    fn on_files_dropped(&mut self, files: Vec<PathBuf>) {
+        let picked = files.into_iter().find(|path| {
+            matches!(
+                path.extension()
+                    .and_then(|value| value.to_str())
+                    .map(|value| value.to_ascii_lowercase())
+                    .as_deref(),
+                Some("pth") | Some("onnx")
+            )
+        });
+        let Some(path) = picked else {
+            return;
+        };
+        self.set_voice_tab(VoiceTab::Converter);
+        if self.conv.busy || self.conv.pack_downloading {
+            self.conv.error = Some(
+                lt!(
+                    self.lang,
+                    "Wait for the current conversion/download to finish before choosing another file.",
+                    "Aguarde que a conversão/download atual termine antes de escolher outro ficheiro."
+                )
+                .to_string(),
+            );
+        } else {
+            self.set_converter_file(path);
+        }
+    }
+
+    fn start_pack_download(&mut self) {
+        if self.conv.pack_downloading {
+            return;
+        }
+        self.conv.pack_downloading = true;
+        self.conv.error = None;
+        self.conv.status = None;
+        if let Ok(mut progress) = self.conv.pack_progress.lock() {
+            *progress = (
+                lt!(self.lang, "Starting download", "Iniciando download").to_string(),
+                0,
+                0,
+            );
+        }
+        let (tx, rx) = mpsc::channel();
+        self.conv.pack_rx = Some(rx);
+        let data_dir = self.data_dir.clone();
+        let progress = self.conv.pack_progress.clone();
+        let _ = std::thread::Builder::new()
+            .name("vc-converter-pack".to_string())
+            .spawn(move || {
+                let result =
+                    converter::download_and_extract_pack(&data_dir, &mut |phase, done, total| {
+                        if let Ok(mut slot) = progress.lock() {
+                            *slot = (phase.to_string(), done, total);
+                        }
+                    });
+                let _ = tx.send(result);
+            });
+    }
+
+    fn poll_converter(&mut self) {
+        if let Some(rx) = self.conv.pack_rx.take() {
+            match rx.try_recv() {
+                Ok(result) => {
+                    self.conv.pack_downloading = false;
+                    if let Ok(mut progress) = self.conv.pack_progress.lock() {
+                        *progress = (String::new(), 0, 0);
+                    }
+                    match result {
+                        Ok(()) => {
+                            self.conv.pack_installed = true;
+                            self.conv.error = None;
+                            self.conv.status = Some(
+                                lt!(
+                                    self.lang,
+                                    "Converter pack installed. Choose a .pth model to convert.",
+                                    "Pacote conversor instalado. Escolha um modelo .pth para converter."
+                                )
+                                .to_string(),
+                            );
+                        }
+                        Err(err) => self.conv.error = Some(err),
+                    }
+                }
+                Err(TryRecvError::Empty) => self.conv.pack_rx = Some(rx),
+                Err(TryRecvError::Disconnected) => {
+                    self.conv.pack_downloading = false;
+                    self.conv.error = Some(
+                        lt!(
+                            self.lang,
+                            "The converter pack download stopped unexpectedly.",
+                            "O download do pacote conversor parou inesperadamente."
+                        )
+                        .to_string(),
+                    );
+                }
+            }
+        }
+        if let Some(rx) = self.conv.convert_rx.take() {
+            match rx.try_recv() {
+                Ok(result) => {
+                    self.conv.busy = false;
+                    match result {
+                        Ok(done) => {
+                            let name = done.name.clone();
+                            self.conv.error = None;
+                            self.conv.file = None;
+                            self.rvc_models = vc_rvc::discover_rvc_models(&self.models_root);
+                            self.rvc_selected = Some(done.id);
+                            self.voice_tab = VoiceTab::RealVoice;
+                            self.on_rvc_changed();
+                            self.conv.status = Some(lf!(
+                                self.lang,
+                                "Voice installed: {name}. It is selected in Real voice (AI).",
+                                "Voz instalada: {name}. Está selecionada em Voz real (IA)."
+                            ));
+                            self.rvc_notice = Some(lf!(
+                                self.lang,
+                                "Voice \"{name}\" installed and selected.",
+                                "Voz \"{name}\" instalada e selecionada."
+                            ));
+                        }
+                        Err(err) => self.conv.error = Some(err),
+                    }
+                }
+                Err(TryRecvError::Empty) => self.conv.convert_rx = Some(rx),
+                Err(TryRecvError::Disconnected) => {
+                    self.conv.busy = false;
+                    self.conv.error = Some(
+                        lt!(
+                            self.lang,
+                            "The converter stopped unexpectedly.",
+                            "O conversor parou inesperadamente."
+                        )
+                        .to_string(),
+                    );
+                }
+            }
+        }
+    }
+
+    fn start_pth_conversion(&mut self) {
+        if self.conv.busy || self.conv.pack_downloading {
+            return;
+        }
+        let Some(ConvFile::Pth(pth)) = self.conv.file.clone() else {
+            return;
+        };
+        let name = self.conv.name.trim().to_string();
+        let license = self.conv.license.trim().to_string();
+        let consent = self.conv.consent.trim().to_string();
+        if name.is_empty() || license.is_empty() || consent.is_empty() {
+            self.conv.error = Some(
+                lt!(
+                    self.lang,
+                    "Fill in the voice name, license and consent first.",
+                    "Preencha o nome da voz, licença e consentimento primeiro."
+                )
+                .to_string(),
+            );
+            return;
+        }
+        self.conv.busy = true;
+        self.conv.error = None;
+        self.conv.status = None;
+        let (tx, rx) = mpsc::channel();
+        self.conv.convert_rx = Some(rx);
+        let data_dir = self.data_dir.clone();
+        let models_root = self.models_root.clone();
+        let _ = std::thread::Builder::new()
+            .name("vc-convert-voice".to_string())
+            .spawn(move || {
+                let result = (|| -> Result<ConvertedVoice, String> {
+                    let tmp = converter::pack_dir(&data_dir).join("tmp");
+                    let _ = std::fs::remove_dir_all(&tmp);
+                    std::fs::create_dir_all(&tmp)
+                        .map_err(|err| format!("could not create {}: {err}", tmp.display()))?;
+                    let onnx = tmp.join("generator.onnx");
+                    let meta_path = tmp.join("meta.json");
+                    let meta = converter::convert_pth(&data_dir, &pth, &onnx, &meta_path)?;
+                    let manifest =
+                        converter::manifest_from_meta(&name, &license, &consent, &meta)?;
+                    let id = converter::install_voice(&models_root, &name, &onnx, &manifest)?;
+                    let _ = std::fs::remove_dir_all(&tmp);
+                    Ok(ConvertedVoice { id, name })
+                })();
+                let _ = tx.send(result);
+            });
+    }
+
+    fn install_onnx_voice(&mut self) {
+        if self.conv.busy || self.conv.pack_downloading {
+            return;
+        }
+        let Some(ConvFile::Onnx(onnx)) = self.conv.file.clone() else {
+            return;
+        };
+        let name = self.conv.name.trim().to_string();
+        let license = self.conv.license.trim().to_string();
+        let consent = self.conv.consent.trim().to_string();
+        if name.is_empty() || license.is_empty() || consent.is_empty() {
+            self.conv.error = Some(
+                lt!(
+                    self.lang,
+                    "Fill in the voice name, license and consent first.",
+                    "Preencha o nome da voz, licença e consentimento primeiro."
+                )
+                .to_string(),
+            );
+            return;
+        }
+        let manifest =
+            match converter::manifest_for_onnx(&name, &license, &consent, self.conv.onnx_rate) {
+                Ok(manifest) => manifest,
+                Err(err) => {
+                    self.conv.error = Some(err);
+                    return;
+                }
+            };
+        match converter::install_voice(&self.models_root, &name, &onnx, &manifest) {
+            Ok(id) => {
+                self.conv.error = None;
+                self.conv.file = None;
+                self.rvc_models = vc_rvc::discover_rvc_models(&self.models_root);
+                self.rvc_selected = Some(id);
+                self.voice_tab = VoiceTab::RealVoice;
+                self.on_rvc_changed();
+                let name = name.as_str();
+                self.conv.status = Some(lf!(
+                    self.lang,
+                    "Voice installed: {name}. It is selected in Real voice (AI).",
+                    "Voz instalada: {name}. Está selecionada em Voz real (IA)."
+                ));
+                self.rvc_notice = Some(lf!(
+                    self.lang,
+                    "Voice \"{name}\" installed and selected.",
+                    "Voz \"{name}\" instalada e selecionada."
+                ));
+            }
+            Err(err) => self.conv.error = Some(err),
+        }
+    }
+
+    fn ui_converter_fields(&mut self, ui: &mut egui::Ui) {
+        let l = self.lang;
+        egui::Grid::new("converter_fields")
+            .num_columns(2)
+            .spacing([10.0, 6.0])
+            .show(ui, |ui| {
+                ui_kit::micro_label(ui, lt!(l, "VOICE NAME", "NOME DA VOZ"));
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.conv.name)
+                        .desired_width(320.0)
+                        .hint_text(lt!(l, "e.g. Egirl", "p. ex. Egirl")),
+                );
+                ui.end_row();
+                ui_kit::micro_label(ui, lt!(l, "LICENSE", "LICENÇA"));
+                ui.add(egui::TextEdit::singleline(&mut self.conv.license).desired_width(320.0));
+                ui.end_row();
+                ui_kit::micro_label(ui, lt!(l, "CONSENT", "CONSENTIMENTO"));
+                ui.add(egui::TextEdit::singleline(&mut self.conv.consent).desired_width(320.0));
+                ui.end_row();
+            });
+        ui_kit::hint_text(
+            ui,
+            lt!(
+                l,
+                "Stored in rvc.json — license and consent are required declarations. Use only voices you are allowed to use.",
+                "Gravados no rvc.json — licença e consentimento são declarações obrigatórias. Use apenas vozes que tem permissão para usar."
+            ),
+        );
+    }
+
+    fn ui_converter_tab(&mut self, ui: &mut egui::Ui) {
+        let l = self.lang;
+        ui_kit::hint_text(
+            ui,
+            lt!(
+                l,
+                "Add a voice: convert an RVC v2 .pth model (40 or 48 kHz, with f0) to ONNX, or install an .onnx generator you already have. New voices appear in Real voice (AI).",
+                "Adicione uma voz: converta um modelo RVC v2 .pth (40 ou 48 kHz, com f0) para ONNX, ou instale um generator .onnx que já tenha. As vozes novas aparecem em Voz real (IA)."
+            ),
+        );
+        ui.add_space(8.0);
+        let busy = self.conv.busy || self.conv.pack_downloading;
+        let pack_mb = format!("{:.0} MB", converter::PACK_SIZE as f64 / 1_000_000.0);
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add_enabled(
+                    !busy,
+                    egui::Button::new(lt!(
+                        l,
+                        "Choose .pth model…",
+                        "Escolher modelo .pth…"
+                    )),
+                )
+                .clicked()
+                && let Some(path) = rfd::FileDialog::new()
+                    .set_title(lt!(
+                        l,
+                        "Choose an RVC v2 .pth model",
+                        "Escolha um modelo RVC v2 .pth"
+                    ))
+                    .add_filter("RVC v2 model", &["pth"])
+                    .pick_file()
+            {
+                self.set_converter_file(path);
+            }
+            if ui
+                .add_enabled(
+                    !busy,
+                    egui::Button::new(lt!(
+                        l,
+                        "Choose .onnx generator…",
+                        "Escolher generator .onnx…"
+                    )),
+                )
+                .clicked()
+                && let Some(path) = rfd::FileDialog::new()
+                    .set_title(lt!(
+                        l,
+                        "Choose an ONNX generator",
+                        "Escolha um generator ONNX"
+                    ))
+                    .add_filter("ONNX model", &["onnx"])
+                    .pick_file()
+            {
+                self.set_converter_file(path);
+            }
+            ui_kit::hint_text(
+                ui,
+                lt!(
+                    l,
+                    "or drag & drop a .pth / .onnx file onto the window",
+                    "ou arraste um ficheiro .pth / .onnx para a janela"
+                ),
+            );
+        });
+
+        if let Some(file) = self.conv.file.clone() {
+            ui.add_space(10.0);
+            let path = file.path().to_path_buf();
+            let file_name = path
+                .file_name()
+                .and_then(|value| value.to_str())
+                .unwrap_or("model")
+                .to_string();
+            let file_mb = std::fs::metadata(&path)
+                .map(|meta| format!("{:.1} MB", meta.len() as f64 / 1_000_000.0))
+                .unwrap_or_default();
+            let mut remove_file = false;
+            ui_kit::soft_panel().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new(file_name.clone())
+                            .font(ui_kit::semibold(13.5))
+                            .color(ui_kit::TEXT),
+                    );
+                    ui_kit::hint_text(ui, &file_mb);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .add_enabled(!busy, egui::Button::new(lt!(l, "Remove", "Remover")))
+                            .clicked()
+                        {
+                            remove_file = true;
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+                if file.is_pth() {
+                    if self.conv.busy {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(
+                                egui::RichText::new(lt!(
+                                    l,
+                                    "Converting to ONNX and installing… (CPU conversion, can take 1–2 minutes)",
+                                    "Convertendo para ONNX e instalando… (conversão em CPU, pode levar 1–2 minutos)"
+                                ))
+                                .font(ui_kit::semibold(12.5))
+                                .color(ui_kit::TEXT),
+                            );
+                        });
+                    } else if !self.conv.pack_installed {
+                        ui.label(
+                            egui::RichText::new(lf!(
+                                l,
+                                "Converting .pth models needs the one-time converter pack ({pack_mb}).",
+                                "Converter modelos .pth precisa do pacote conversor (uma vez, {pack_mb})."
+                            ))
+                            .font(ui_kit::semibold(12.5))
+                            .color(ui_kit::TEXT),
+                        );
+                        ui_kit::hint_text(
+                            ui,
+                            lt!(
+                                l,
+                                "The pack contains Python, PyTorch (CPU) and the RVC exporter; it is stored in the VoiceChanger data folder and verified with SHA-256.",
+                                "O pacote contém Python, PyTorch (CPU) e o exportador RVC; fica guardado na pasta de dados do VoiceChanger e é verificado com SHA-256."
+                            ),
+                        );
+                        ui.add_space(4.0);
+                        if self.conv.pack_downloading {
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                if let Ok(progress) = self.conv.pack_progress.lock() {
+                                    let (phase, done, total) =
+                                        (progress.0.clone(), progress.1, progress.2);
+                                    if total > 0 {
+                                        ui.label(lf!(
+                                            l,
+                                            "{phase}: {done:.0} / {total:.0} MB",
+                                            "{phase}: {done:.0} / {total:.0} MB"
+                                        ));
+                                    } else if !phase.is_empty() {
+                                        ui.label(lf!(l, "{phase}…", "{phase}…"));
+                                    }
+                                }
+                            });
+                            if let Ok(progress) = self.conv.pack_progress.lock() {
+                                let (_, done, total) = (progress.0.clone(), progress.1, progress.2);
+                                if total > 0 {
+                                    let frac = (done as f32 / total as f32).clamp(0.0, 1.0);
+                                    ui.add(egui::ProgressBar::new(frac));
+                                }
+                            }
+                        } else if ui
+                            .button(
+                                egui::RichText::new(lf!(
+                                    l,
+                                    "Download converter pack ({pack_mb})",
+                                    "Baixar pacote conversor ({pack_mb})"
+                                ))
+                                .font(ui_kit::semibold(13.0)),
+                            )
+                            .clicked()
+                        {
+                            self.start_pack_download();
+                        }
+                    } else {
+                        self.ui_converter_fields(ui);
+                        ui.add_space(6.0);
+                        let ready = !self.conv.name.trim().is_empty()
+                            && !self.conv.license.trim().is_empty()
+                            && !self.conv.consent.trim().is_empty();
+                        if ui
+                            .add_enabled(
+                                ready,
+                                egui::Button::new(
+                                    egui::RichText::new(lt!(
+                                        l,
+                                        "Convert and install",
+                                        "Converter e instalar"
+                                    ))
+                                    .font(ui_kit::semibold(13.0)),
+                                ),
+                            )
+                            .clicked()
+                        {
+                            self.start_pth_conversion();
+                        }
+                    }
+                } else if self.conv.busy {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(lt!(l, "Working…", "Trabalhando…"));
+                    });
+                } else {
+                    ui.horizontal(|ui| {
+                        ui_kit::micro_label(ui, lt!(l, "SAMPLE RATE", "TAXA DE AMOSTRAGEM"));
+                        for (rate, label) in [(48_000u32, "48 kHz"), (40_000u32, "40 kHz")] {
+                            if ui_kit::chip_button(ui, label, self.conv.onnx_rate == rate).clicked()
+                            {
+                                self.conv.onnx_rate = rate;
+                            }
+                        }
+                    });
+                    ui.add_space(4.0);
+                    self.ui_converter_fields(ui);
+                    ui.add_space(6.0);
+                    let ready = !self.conv.name.trim().is_empty()
+                        && !self.conv.license.trim().is_empty()
+                        && !self.conv.consent.trim().is_empty();
+                    if ui
+                        .add_enabled(
+                            ready,
+                            egui::Button::new(
+                                egui::RichText::new(lt!(
+                                    l,
+                                    "Install .onnx voice",
+                                    "Instalar voz .onnx"
+                                ))
+                                .font(ui_kit::semibold(13.0)),
+                            ),
+                        )
+                        .clicked()
+                    {
+                        self.install_onnx_voice();
+                    }
+                    ui_kit::hint_text(
+                        ui,
+                        lt!(
+                            l,
+                            "The .onnx file must be an RVC v2 generator with f0 (content_dim 768).",
+                            "O ficheiro .onnx deve ser um generator RVC v2 com f0 (content_dim 768)."
+                        ),
+                    );
+                }
+            });
+            if remove_file {
+                self.conv.file = None;
+                self.conv.error = None;
+                self.conv.status = None;
+            }
+        }
+
+        if let Some(err) = &self.conv.error {
+            ui.add_space(8.0);
+            let err = err.clone();
+            ui_kit::warn_panel().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(
+                    egui::RichText::new(err)
+                        .font(ui_kit::semibold(12.5))
+                        .color(egui::Color32::from_rgb(240, 190, 96)),
+                );
+            });
+        }
+        if let Some(status) = &self.conv.status {
+            ui.add_space(8.0);
+            let status = status.clone();
+            ui_kit::check_line(ui, &status, ui_kit::ACCENT_TEXT);
+        }
     }
 
     fn ui_effects_tab(&mut self, ui: &mut egui::Ui) {
@@ -2444,7 +3136,7 @@ impl VoiceChangerApp {
                     ));
                 }
             }
-        } else if self.rvc_tab && self.rvc_selected.is_some() {
+        } else if self.voice_tab == VoiceTab::RealVoice && self.rvc_selected.is_some() {
             // Estimate consistent with the chosen block (block + cushion + lookahead
             // + typical inference + device buffers/callbacks).
             let chunk_ms = self.rvc_chunk_ms.unwrap_or(vc_rvc::DEFAULT_CHUNK_MS);
@@ -2964,6 +3656,17 @@ impl eframe::App for VoiceChangerApp {
         self.poll_base_check();
         self.poll_base_download();
         self.poll_engine_start();
+        self.poll_converter();
+        let dropped: Vec<PathBuf> = ui.ctx().input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|file| file.path().to_path_buf())
+                .collect()
+        });
+        if !dropped.is_empty() {
+            self.on_files_dropped(dropped);
+        }
 
         // Avoid enumerating audio devices while streams are open (or being
         // opened): device enumeration can briefly disturb some Windows audio

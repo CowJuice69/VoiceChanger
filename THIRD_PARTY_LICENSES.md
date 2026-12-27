@@ -7,7 +7,7 @@
 
 Generated with [`cargo about`](https://github.com/EmbarkStudios/cargo-about) from `Cargo.lock`
 (version 0.6.0-beta.1). This file carries the full license texts and copyright notices for the
-third-party Rust crates in the workspace's dependency graph (565 third-party crates, plus the
+third-party Rust crates in the workspace's dependency graph (567 third-party crates, plus the
 8 `vc-*` project crates for completeness). The component overview (VB-Cable, ONNX Runtime,
 DirectML, bundled fonts, downloaded models) lives in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 
@@ -287,6 +287,7 @@ whenever `Cargo.lock` changes.
 | objc2-quartz-core | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
 | objc2-ui-kit | 0.2.2 | MIT |
 | objc2-ui-kit | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
+| objc2-uniform-type-identifiers | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
 | once_cell | 1.21.4 | MIT OR Apache-2.0 |
 | openssl | 0.10.83 | Apache-2.0 |
 | openssl-macros | 0.1.2 | MIT OR Apache-2.0 |
@@ -354,6 +355,7 @@ whenever `Cargo.lock` changes.
 | redox_syscall | 0.5.18 | MIT |
 | redox_syscall | 0.9.5 | MIT |
 | renderdoc-sys | 1.1.0 | MIT OR Apache-2.0 |
+| rfd | 0.18.0 | MIT |
 | ring | 0.17.14 | Apache-2.0 AND ISC |
 | ringbuf | 0.6.1 | MIT OR Apache-2.0 |
 | roxmltree | 0.21.3 | MIT OR Apache-2.0 |
@@ -10212,6 +10214,7 @@ Used by:
 * objc2-metal 0.3.2 — https://github.com/madsmtm/objc2
 * objc2-quartz-core 0.3.2 — https://github.com/madsmtm/objc2
 * objc2-ui-kit 0.3.2 — https://github.com/madsmtm/objc2
+* objc2-uniform-type-identifiers 0.3.2 — https://github.com/madsmtm/objc2
 * owned_ttf_parser 0.25.3 — https://github.com/alexheretic/owned-ttf-parser
 * pastey 0.2.4 — https://github.com/as1100k/pastey
 * pin-project-internal 1.2.0 — https://github.com/taiki-e/pin-project
@@ -12584,6 +12587,36 @@ SOFTWARE.
 ### MIT License (MIT)
 
 Used by:
+* rfd 0.18.0 — https://github.com/PolyMeilex/rfd
+
+````
+MIT License
+
+Copyright (c) 2020 Bilal Elmoussaoui
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+````
+
+### MIT License (MIT)
+
+Used by:
 * cfg_aliases 0.2.2 — https://github.com/katharostech/cfg_aliases
 
 ````
@@ -12632,6 +12665,7 @@ SOFTWARE.
 ### MIT License (MIT)
 
 Used by:
+* rfd 0.18.0 — https://github.com/PolyMeilex/rfd
 * sctk-adwaita 0.10.1 — https://github.com/PolyMeilex/sctk-adwaita
 
 ````

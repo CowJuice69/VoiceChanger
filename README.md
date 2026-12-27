@@ -43,7 +43,10 @@ In **Step 2**, below **"Use as a microphone in Discord, OBS or games"**, click *
 <img src="docs/screenshots/ai-voice-active.png" alt="AI voice active in VoiceChanger" width="420" align="right">
 
 1. In **Real voice (AI)**, click **Download base models (~740 MB)** (one time, SHA-256 verified).
-2. Put a voice in `%APPDATA%\VoiceChanger\models\rvc\<name>\` containing `rvc.json` and the generator `.onnx`, then click **Refresh** in the voice selector. Use only your own voice or voices you are allowed to use.
+2. Open the **Converter** tab and add a voice:
+   - **`.pth` model (RVC WebUI / Applio — RVC v2 with f0, 40 or 48 kHz):** choose the file (or drag & drop it onto the window). The first time, the app downloads the **converter pack** (~212 MB: embedded Python + PyTorch CPU + the RVC exporter, SHA-256 verified), converts the model to ONNX and installs it for you. `.index` files are not needed.
+   - **`.onnx` generator:** choose it, pick 40 or 48 kHz and install — no converter pack needed.
+   You can also put a folder with `rvc.json` + the generator `.onnx` in `%APPDATA%\VoiceChanger\models\rvc\<name>\` yourself and click **Refresh** in the voice selector. Use only your own voice or voices you are allowed to use.
 3. Keep **Processing block** at **300 ms (recommended)** — or press **Minimum latency** for the faster, lower-quality 100 ms mode.
 4. Click **Turn On VoiceChanger**. The first load takes ~5–8 s; the green strip shows **AI voice active** with live statistics. If the AI can't keep up, the app falls back to the effects by itself and tells you why.
 
@@ -71,12 +74,13 @@ Example `rvc.json` (`license` and `consent` are mandatory):
 - **No sound after installing VB-Cable** — the installer often switches the Windows default output to `CABLE Input`. Set your speakers/headphones back as the **default output** and your real mic as the **default input** (Sound Settings, or `Win+R` → `mmsys.cpl`), then restart your PC. The app's *"Listen on my headphones"* mode also picks a real speaker automatically.
 - **Discord/OBS doesn't list `CABLE Output`** — restart your PC to finish the VB-Cable installation; the header should show **✓ VB-Cable installed**.
 - **AI voice sounds rough or choppy** — keep the **300 ms** block (try 400–500 ms); `100 ms` is the turbo mode and trades quality for latency. Usually the AI voice needs a bit more delay than the effects.
+- **Background noise or hiss in the AI voice** — RVC also converts room noise: raise the **Gate** threshold under *Effects → Advanced effect settings* (e.g. -40 dB) or use headphones, and prefer the **300 ms** block over *Minimum latency* (the 100 ms turbo mode is noisier).
 - **"Buffer underrun or overrun"** — a harmless device hiccup (common when a USB mic starts); the app keeps running and counts it under *Advanced & diagnostics*.
 - **Windows SmartScreen warning** — the app is not code-signed yet; choose *More info → Run anyway* or build it yourself.
 
 ## ❓ FAQ
 
-- **Does it need internet?** Only once, to download the base AI models (and never for effects). Everything else runs offline.
+- **Does it need internet?** Only to download the base AI models (~740 MB) and, if you convert `.pth` voices, the converter pack (~212 MB). Effects and installed voices run offline.
 - **Do I need a powerful GPU?** No. Effects run on any PC; AI uses DirectML automatically and falls back to the CPU.
 - **Why is the AI voice delayed?** It needs ~300 ms of audio context to stay stable, plus inference and device buffers. For competitive games, use the voice effects (almost no delay).
 - **Where are my settings and voices?** In `%APPDATA%\VoiceChanger\` (`settings.json`, `presets.json`, `models\`). Nothing is sent to any server.
@@ -89,7 +93,7 @@ Built with **Rust** (egui/eframe UI, cpal audio, ONNX Runtime + DirectML for AI)
 
 ```powershell
 cargo run -p vc-app --release          # run the app
-cargo test -p vc-dsp -p vc-presets -p vc-audio -p vc-cable -p vc-neural -p vc-rvc -p vc-app   # 75 tests + 1 ignored network test
+cargo test -p vc-dsp -p vc-presets -p vc-audio -p vc-cable -p vc-neural -p vc-rvc -p vc-app   # 82 tests + 1 ignored network test
 cargo about generate --offline about.hbs -o THIRD_PARTY_LICENSES.md   # refresh crate license texts
 ```
 
