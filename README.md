@@ -1,12 +1,130 @@
-# VoiceChanger
+<div align="center">
 
-Voice changer open source para **calls e jogos** no Windows: processa o microfone em tempo real, localmente, com baixa latência.
+# 🎙️ VoiceChanger
+
+### Mude sua voz em chamadas, jogos e gravações — grátis, aberto e 100% no seu PC
+
+[![Licença: MIT](https://img.shields.io/badge/licen%C3%A7a-MIT-38d886?style=for-the-badge)](LICENSE)
+[![Versão](https://img.shields.io/badge/vers%C3%A3o-0.6.0--beta.1-38d886?style=for-the-badge)](https://github.com/CowJuice69/VoiceChanger/releases)
+[![Windows 10/11](https://img.shields.io/badge/Windows-10%20%7C%2011-2f81f7?style=for-the-badge&logo=windows11&logoColor=white)](#)
+[![Sem conta, sem nuvem](https://img.shields.io/badge/sem%20conta%20%C2%B7%20sem%20nuvem-100%25%20local-2f81f7?style=for-the-badge)](#)
+
+<img src="docs/screenshots/tela-inicial.png" alt="Tela inicial do VoiceChanger" width="540">
+
+*Tela inicial: escolha a voz, escolha para onde o som vai e clique em **Ligar VoiceChanger**.*
+
+</div>
+
+---
+
+## ✨ O que é?
+
+O **VoiceChanger** transforma o som do seu microfone em outra voz, em tempo real, no seu próprio computador. Foi feito para ser simples: você **escolhe como quer soar**, **escolhe para onde o som vai** e clica em **um botão**. Sem cadastro, sem assinatura e sem enviar nada para a internet.
+
+Funciona de dois jeitos (dá para usar os dois juntos):
+
+- 🎭 **Efeitos de voz (rápido, sem delay perceptível)** — Robô, Monstro, Chipmunk, Caverna, Rádio, Megafone… mudam seu timbre na hora, direto na saída de áudio. Roda em qualquer PC.
+- 🤖 **Voz real com IA** — um modelo de voz neural (RVC) tenta fazer você soar como outra pessoa. Precisa de um tempinho maior de atraso (~0,6 s no modo padrão, ~0,3 s no modo "Latência mínima") e é mais natural com uma placa de vídeo (usa DirectML automaticamente; sem GPU, roda na CPU).
+
+O áudio processado pode ir para o seu **fone/alto-falante** (para você se ouvir) ou para um **microfone virtual** que o Discord, OBS e os jogos enxergam como um microfone de verdade.
+
+## 😍 Por que usar
+
+- **Grátis e de código aberto** (licença MIT) — sem conta, sem nuvem, sem marca d'água, sem limite de uso.
+- **Simples de verdade** — tela em 2 passos, um botão grande e nada de configurar servidor.
+- **Privacidade total** — o som nunca sai do seu PC; o app só usa a internet para baixar os modelos básicos de IA (e você decide quando).
+- **Efeitos sem atraso** — a maior parte dos voice changers só faz efeitos; aqui eles são a base leve e rápida.
+- **IA em tempo real** — pipeline RVC (ContentVec + RMVPE + gerador) em ONNX Runtime/DirectML, com **alinhamento SOLA** e contexto à esquerda para as emendas soarem melhores; se a IA não acompanhar, o app cai sozinho para os efeitos.
+- **Funciona com qualquer app** — Discord, OBS, jogos ou qualquer programa que aceite um microfone: use o microfone virtual (VB-Cable, grátis).
+
+## ⚠️ Importante: o VB-Cable é necessário para usar como microfone
+
+Para o VoiceChanger aparecer como **microfone** no Discord, OBS ou jogos, é preciso instalar o **VB-Cable** — um "cabo de áudio virtual" gratuito (donationware da VB-Audio). O app já traz o pacote oficial embutido e cuida da instalação para você:
+
+1. Na tela inicial, **Passo 2**, abaixo do cartão **"Usar como microfone no Discord, OBS ou jogos"**, clique em **Instalar microfone virtual (VB-Cable)**.
+2. Conclua a janela do instalador oficial da VB-Audio (aceite o administrador). **Reinicie o PC** se o `CABLE Output` não aparecer depois.
+3. Pronto: o cabeçalho passa a mostrar **"✓ VB-Cable instalado"** e o cartão de microfone fica selecionável.
+
+**Sem o VB-Cable**, o app continua funcionando normalmente em **"Ouvir no meu fone ou alto-falante"** (efeitos e IA), mas avisa no cabeçalho (**"⚠ VB-Cable não instalado"**) e deixa o cartão de microfone desabilitado com o aviso **"⚠ Requer o VB-Cable (grátis)"**. O executável é portátil e não instala drivers sozinho — a instalação do VB-Cable é sempre iniciada por você, dentro do app.
+
+## 🚀 Comece em 3 passos
+
+1. **Baixe e abra.** Pegue o executável portátil na página de [**Releases**](https://github.com/CowJuice69/VoiceChanger/releases) (`VoiceChanger-0.6.0-beta.1-windows-x64.exe`, ~65 MB, Windows 10/11 x64) e dê dois cliques. Não precisa instalar nada. Se o Windows (SmartScreen) avisar que o app não tem assinatura digital, clique em **"Mais informações" → "Executar assim mesmo"** — o código é aberto.
+2. **Escolha como sua voz vai soar.** Na aba **Efeitos de voz**, clique em um preset e experimente. Para IA, vá em **Voz real (IA)**, baixe os modelos básicos uma vez (~740 MB) e escolha uma voz instalada (veja [como adicionar vozes de IA](#-usar-vozes-de-ia-rvc)).
+3. **Escolha para onde o som vai e ligue.** Selecione **"Ouvir no meu fone ou alto-falante"** (para testar) ou **"Usar como microfone no Discord, OBS ou jogos"** e clique no botão verde **Ligar VoiceChanger**.
+
+> 🎤 **Para usar no Discord/OBS/jogo:** instale o VB-Cable pelo app (botão no passo 2), depois escolha `CABLE Output (VB-Audio Virtual Cable)` como **microfone** nas configurações de voz do app. Desative "Ajustes de voz"/redução de ruído para ouvir o efeito puro.
+
+<div align="center">
+
+| Tela inicial | Voz IA rodando |
+|---|---|
+| ![Tela inicial](docs/screenshots/tela-inicial.png) | ![Voz IA ativa](docs/screenshots/voz-ia-ativa.png) |
+
+</div>
+
+## ❓ Perguntas frequentes
+
+- **Preciso de internet para usar?** Só para baixar os modelos básicos de IA uma vez (ou o instalador do VB-Cable, se precisar). Depois de baixados, os efeitos e a IA rodam offline. O pacote do VB-Cable já vem dentro do executável — não é baixado nada dele.
+- **Preciso de uma placa de vídeo potente?** Não. Os efeitos rodam em qualquer PC. A IA fica mais rápida com GPU (DirectML automático) e também funciona na CPU.
+- **Por que a voz de IA tem ~0,6 s de atraso?** O RVC precisa de contexto (300 ms) para manter a voz estável e coerente entre blocos. Para menos atraso, use o modo **"Latência mínima"** (~0,3 s) ou os efeitos de voz (quase sem atraso). Para jogos competitivos, prefira os efeitos.
+- **A voz de IA ainda soa estranha?** A IA está em beta e foi avaliada com métricas objetivas, ainda não com escuta humana extensa. O modo padrão (300 ms, com contexto) soa bem melhor que o modo turbo (100 ms). Vozes de melhor qualidade e mais dados de treino ajudam bastante.
+- **Onde coloco minhas vozes de IA?** Em `%APPDATA%\VoiceChanger\models\rvc\<nome-da-voz>\` com `rvc.json` + o arquivo `.onnx` do gerador. O seletor de voz tem os botões **Abrir pasta** e **Atualizar**. Veja [Usar vozes de IA (RVC)](#-usar-vozes-de-ia-rvc).
+- **Onde ficam minhas configurações?** Em `%APPDATA%\VoiceChanger\` (`settings.json`, `presets.json`, `models\`). Nada é enviado para servidores.
+- **Posso usar qualquer voz?** Use apenas a sua própria voz ou vozes com autorização. O app nunca baixa vozes e exige `license` e `consent` no `rvc.json`.
+- **O app é assinado?** Ainda não — por isso o Windows pode mostrar um aviso na primeira vez. O código é aberto (MIT) e você pode conferir ou compilar você mesmo.
+- **Funciona no Windows 10?** Sim, Windows 10/11 x64. Testado no Windows 11.
+
+## 🛠️ Problemas comuns
+
+- **Fiquei sem som depois de instalar o VB-Cable.** O instalador da VB-Audio costuma mudar a **saída padrão do Windows para o `CABLE Input`** (e a entrada para o `CABLE Output`), então o som do sistema vai para o cabo virtual e não sai em lugar nenhum. Solução: Configurações de Som → escolha seus alto-falantes/fones como **saída padrão** e o microfone real como **entrada padrão** (ou `Win+R` → `mmsys.cpl` → aba Reprodução/Gravação → "Definir como padrão") e **reinicie o PC**. O app se protege disso: "Ouvir no meu fone" escolhe um alto-falante/fone de verdade se o padrão do Windows for o `CABLE Input` e o motor nunca captura o `CABLE Output`.
+- **O Discord/OBS não lista o `CABLE Output`.** Reinicie o PC para concluir a instalação do VB-Cable e confira se o cabeçalho do app mostra **"✓ VB-Cable instalado"**.
+- **Apareceu "erro na captura de áudio: A buffer underrun or overrun occurred".** É um engasgo transitório do buffer (comum ao abrir microfones USB), não uma falha do motor. O app continua rodando e conta isso como "engasgos do dispositivo" em "Avançado e diagnóstico".
+- **A voz IA soa áspera, picotada ou com cortes.** Use o bloco padrão **300 ms (recomendado)** (300 ms de contexto à esquerda + alinhamento SOLA + crossfade de 40 ms); se ficar pior, teste 400–500 ms. O modo **100 ms (mínima)** é turbo (sem contexto) e prioriza latência. Veja no status se aparece fallback/underrun.
+- **A voz IA caiu para os efeitos.** O app mostra o motivo na faixa âmbar do passo 1 — normalmente é GPU ocupada (jogo pesado) ou modelo lento demais. Feche outros apps que usem a GPU ou tente um bloco maior.
+- **O Windows avisou que o app é desconhecido.** O executável não tem assinatura de código (custa caro e este é um projeto aberto). Clique em "Mais informações" → "Executar assim mesmo" ou compile você mesmo.
+
+## 🤖 Usar vozes de IA (RVC)
+
+1. Abra o app, vá na aba **Voz real (IA)** (passo 1) e clique em **Baixar modelos básicos (~740 MB)** — o download é verificado por SHA-256 e gravado em `%APPDATA%\VoiceChanger\models\_base\`.
+2. Coloque uma voz RVC em `%APPDATA%\VoiceChanger\models\rvc\<id>\` com `rvc.json` + o `.onnx` do gerador (o seletor de voz tem os botões **Abrir pasta** e **Atualizar**). Use só vozes próprias/consentidas.
+3. No cartão da voz, ajuste o **Tom (transpose)**, o **Bloco de processamento** (padrão **300 ms — recomendado**; **100 ms — mínima** é o turbo) e, se quiser, o botão **Latência mínima**.
+4. No passo 2 escolha **Ouvir no meu fone/alto-falante** (para testar) ou **Usar como microfone…** e clique no botão verde **Ligar VoiceChanger** (~5–8 s para carregar e aquecer o RVC na primeira vez). O app mostra **"✓ Voz IA ativa (DirectML (GPU))"** com as estatísticas; se algo falhar, mostra **"A voz IA caiu para os efeitos: …"** e o áudio segue com os efeitos de voz.
+
+Exemplo de `rvc.json` (os campos `license` e `consent` são obrigatórios):
+
+```json
+{
+  "name": "Minha voz (RVC v2 40k)",
+  "description": "Modelo treinado com minha própria voz / voz consentida",
+  "license": "CC-BY-4.0 ou licença do modelo",
+  "consent": "voz própria, gravada e autorizada por mim",
+  "sample_rate": 40000,
+  "hop_length": 400,
+  "content_dim": 768,
+  "speaker_id": 0,
+  "f0": true,
+  "generator_file": "generator.onnx"
+}
+```
+
+> 🔒 **Nenhuma voz é baixada ou embutida pelo app.** Só os modelos base genéricos (ContentVec e RMVPE, licença MIT) são baixados — e somente quando você pede. Vozes RVC precisam ser fornecidas por você, com licença e consentimento declarados. O modelo de teste `woman_1.onnx` (de `ozada/onnx_rvc`, origem da voz não verificada) é usado apenas em testes locais; não faz parte do repositório nem do release.
+
+## 🧩 O que tem dentro (para curiosos)
+
+- **App desktop** em Rust + egui/eframe: janela 820×944, tema escuro, cartões, abas, seletor de voz, botões grandes; atalhos globais `Ctrl+Alt+1…8` (presets) e `Ctrl+Alt+M` (ligar/desligar saída).
+- **Efeitos (DSP puro):** gate, formant warper, pitch shifter, EQ 3 bandas, drive/robot, reverb, ganho — 9 presets embutidos + seus próprios presets salvos.
+- **IA (RVC ONNX):** ContentVec + RMVPE + gerador RVC v2, em blocos com contexto à esquerda (300 ms), lookahead de 20–40 ms, busca de alinhamento SOLA (10 ms) e crossfade por correlação; backends DirectML → ONNX Runtime CPU → tract CPU, com fallback automático.
+- **VB-Cable:** pacote oficial da VB-Audio embutido AS IS, detecção dos endpoints (inclusive `CABLE In/Out 16ch`) e instalação guiada com a janela oficial.
+- **Tudo local:** modelos em `%APPDATA%\VoiceChanger\`; download dos modelos base com tamanho e SHA-256 fixados no código.
+
+---
+
+# 📚 Documentação técnica
 
 > **Status: Fase 4 — pré-lançamento v0.6.0-beta.1 — MVP com RVC ONNX em tempo real e novo visual** — DSP completo, presets persistentes, hotkeys globais, microfone virtual via VB-Cable, motor neural ONNX em streaming com **ONNX Runtime + DirectML** e **voz neural real via RVC** (ContentVec + RMVPE + gerador RVC v2) com **contexto à esquerda (300 ms), alinhamento SOLA e overlap-add**, **bloco padrão de 300 ms** (modo qualidade, ~0,6 s) e botão **"Latência mínima"** (100 ms + DSP neutro, modo turbo, ~0,29 s), com fallback automático para o DSP. Interface redesenhada em cartões (tema escuro, abas com selos, seletor de voz, cartões de saída e botão principal em gradiente).
 
-> ⚠️ **O VB-Cable é necessário para usar como microfone** (Discord, OBS, jogos). Ele é gratuito (donationware da VB-Audio) e o pacote oficial já vem embutido no executável: no passo 2 da tela inicial, abaixo do cartão **"Usar como microfone no Discord, OBS ou jogos"**, clique em **Instalar microfone virtual (VB-Cable)** — abre o instalador oficial da VB-Audio; conclua a janela e reinicie o PC se o `CABLE Output` não aparecer. Sem o VB-Cable o app funciona apenas em **"Ouvir no meu fone ou alto-falante"** (efeitos de voz e IA continuam funcionando) e o cabeçalho mostra **"⚠ VB-Cable não instalado"**. O pré-lançamento distribui só o executável portátil (sem instalador Inno Setup).
-
-## O que já funciona
+## Funcionalidades por dentro
 
 ### Cadeia de processamento (mono, em tempo real)
 
@@ -49,24 +167,7 @@ gerador ONNX: phone, phone_lengths, pitch, pitchf, ds, rnd → audio [1,1,2F*hop
 ```
 
 - **Modelos base compartilhados** (`%APPDATA%\VoiceChanger\models\_base\`): `contentvec_768.onnx` (ContentVec 768, ~378 MB) e `rmvpe.onnx` (RMVPE, ~362 MB), baixados **sob demanda** pelo app com **SHA-256 e tamanho fixados no código** (origem: `ohnoitsaninja/rvc-base-onnx` e `ozada/onnx_rvc`, ambos com licença MIT no Hugging Face; crédito aos autores originais RVC/ContentVec/RMVPE).
-- **Vozes RVC** (`%APPDATA%\VoiceChanger\models\rvc\<id>\`): pasta com `rvc.json` + ONNX do gerador. Exemplo de `rvc.json`:
-
-```json
-{
-  "name": "Minha voz (RVC v2 40k)",
-  "description": "Modelo treinado com minha própria voz / voz consentida",
-  "license": "CC-BY-4.0 ou licença do modelo",
-  "consent": "voz própria, gravada e autorizada por mim",
-  "sample_rate": 40000,
-  "hop_length": 400,
-  "content_dim": 768,
-  "speaker_id": 0,
-  "f0": true,
-  "generator_file": "generator.onnx"
-}
-```
-
-  `license` e `consent` são **obrigatórios** (validados); modelos sem declaração são recusados. **Nenhuma voz é baixada automaticamente** pelo app — só os modelos base genéricos.
+- **Vozes RVC** (`%APPDATA%\VoiceChanger\models\rvc\<id>\`): pasta com `rvc.json` + ONNX do gerador. `license` e `consent` são **obrigatórios** (validados); modelos sem declaração são recusados. **Nenhuma voz é baixada automaticamente** pelo app — só os modelos base genéricos.
 - **Streaming com contexto, SOLA e bloco padrão de 300 ms**: bloco configurável no app (100/150/200/250/300/400/500/750/1000 ms) no worker do `vc-neural`. Cada bloco é convertido com **contexto à esquerda** (até 300 ms do áudio anterior, descartado na saída — não custa latência), **lookahead de 20–40 ms** (`bloco/8` limitado a 20–40 ms) e uma busca **SOLA** de até 10 ms pelo melhor alinhamento de fase antes do crossfade. O crossfade usa pesos que dependem da correlação medida entre os dois blocos na região de overlap (equal-gain quando alinhados, equal-power quando não), evitando tanto o "degrau" de amplitude quanto o cancelamento fora de fase. Blocos abaixo de 150 ms rodam em **modo turbo**: sem contexto, sem SOLA e com lookahead de 20 ms (o mínimo). As janelas são sempre múltiplas de 20 ms (o período de quadro do RVC: 100 fps = 2 × 50 fps do ContentVec), então o plano de quadros cobre a janela exata e o fim do buffer convertido não recebe zeros que cairiam na cauda do crossfade. Uma **folga de segurança de 80 ms** de silêncio antes do primeiro bloco real absorve jitter de inferência. O 1º bloco real é aquecido no carregamento do motor (~3 s).
 
   | Bloco | Lookahead | Contexto | Janela RVC | SOLA |
@@ -81,8 +182,7 @@ gerador ONNX: phone, phone_lengths, pitch, pitchf, ds, rnd → audio [1,1,2F*hop
   | 750 ms | 40 ms | 290 ms | 1080 ms | 10 ms |
   | 1000 ms | 40 ms | 300 ms | 1340 ms | 10 ms |
 
-- **Latência medida** (`probe --rvc`, DirectML, preset Natural / DSP neutro, saída HDMI ~32 ms + entrada ~10 ms, 3 s, 0 fallbacks/underruns): **bloco 300 ms (padrão, qualidade) ≈ 0,56–0,57 s** (bloco 300 + folga 80 + lookahead 40 + inferência ~90–97 ms + callbacks ~3,7 + buffers/dispositivo ~42 ms; + até 10 ms de SOLA → ~0,6 s na prática); **bloco 100 ms (turbo, "Latência mínima") ≈ 0,29 s** (100 + 80 + 20 + ~48 ms de inferência + ~8,6 ms de callbacks + ~32 ms de saída). Com DSP de pitch/formant ativo, some o custo do DSP (~10–31 ms). O caminho só-DSP continua em ~0–31 ms. Detalhes nas [medições](#rvc-real--streaming-em-tempo-real).
-- **UI**: tela inicial em 2 passos + botão grande **Ligar/Desligar**; o botão **"Latência mínima"** (bloco 100 ms + preset Natural / DSP neutro) fica dentro de "Ajustes da voz (IA)" e um aviso aparece quando o DSP atual adiciona latência. O seletor de bloco marca **300 ms (recomendado)** e **100 ms (mínima)**.
+- **Latência medida** (`probe --rvc`, DirectML, preset Natural / DSP neutro, saída HDMI ~32 ms + entrada ~10 ms, 3 s, 0 fallbacks/underruns): **bloco 300 ms (padrão, qualidade) ≈ 0,56–0,57 s** (bloco 300 + folga 80 + lookahead 40 + inferência ~90–97 ms + callbacks ~3,7 + buffers/dispositivo ~42 ms; + até 10 ms de SOLA → ~0,6 s na prática); **bloco 100 ms (turbo, "Latência mínima") ≈ 0,29 s** (100 + 80 + 20 + ~48 ms de inferência + ~8,6 ms de callbacks + ~32 ms de saída). Com DSP de pitch/formant ativo, some o custo do DSP (~10–31 ms). O caminho só-DSP continua em ~0–31 ms. Detalhes nas [medições](#rvc-real--streaming-em-tempo-real-modo-qualidade--turbo).
 - **Transpose**: comprovado offline — com `transpose +12`, a razão mediana de f0 saída/entrada foi **1,96** (≈ uma oitava); com `transpose 0`, **0,99**.
 - **Exemplos CLI** (`crates/vc-rvc/examples/`):
   - `convert_wav` — converte um WAV offline e mostra tempos/RMS;
@@ -94,12 +194,12 @@ gerador ONNX: phone, phone_lengths, pitch, pitchf, ds, rnd → audio [1,1,2F*hop
 ### App desktop (egui/eframe) e demais recursos
 
 - **Tela inicial amigável (fluxo em 2 passos, redesenho 2026-12)** — janela 820×944, tema escuro (Segoe UI/Segoe UI Semibold do Windows), cartões arredondados, tudo desenhado com `egui::Painter` em `vc-app/src/ui_kit.rs` (sem imagens externas):
-  - **Cabeçalho**: logotipo com barras de áudio, nome + tagline, pílulas **"● Desligado/Ligado"** e **"✓ VB-Cable instalado"**.
+  - **Cabeçalho**: logotipo com barras de áudio, nome + tagline, pílulas **"● Desligado/Ligado"** e **"✓ VB-Cable instalado"** (ou **"⚠ VB-Cable não instalado"** em âmbar).
   - **Passo 1 "Escolha como sua voz vai soar"**: abas segmentadas com selo (`Efeitos de voz · rápido` | `Voz real (IA) · ~0,6 s`, aba ativa com sublinhado verde). Em Efeitos: presets em chips, ajustes avançados e "Meus presets" recolhidos. Em Voz real (IA): cartão do seletor de voz (avatar com inicial, nome + selo `IA`, metadados `RVC v2 · 40 kHz · licença … · consentimento declarado`; clique abre a lista de vozes + "Abrir pasta"/"Atualizar" inline), **Tom (transpose)** com slider e pill de valor, **Bloco de processamento** (campo que abre os blocos inline, `300 ms (recomendado)`), dica de contexto + SOLA ao lado do botão **"⚡ Latência mínima"**, faixa de status da IA (verde "✓ Voz IA ativa (DirectML (GPU))" com blocos/inferência/falhas, ou âmbar de fallback) e "Detalhes técnicos do modelo" recolhido.
-  - **Passo 2 "Escolha para onde o som vai"**: dois cartões-rádio com ícones (fone/microfone) — **"Ouvir no meu fone ou alto-falante"** (mostra o destino real: escolha explícita, padrão do Windows ou o primeiro alto-falante de verdade quando o padrão é o `CABLE Input`; nunca o cabo virtual) e **"Usar como microfone no Discord, OBS ou jogos"** (mostra "✓ VB-Cable instalado" ou o aviso para instalar). Selecionar microfone virtual exibe a faixa verde "Microfone virtual pronto" com o passo a passo do `CABLE Output`.
+  - **Passo 2 "Escolha para onde o som vai"**: dois cartões-rádio com ícones (fone/microfone) — **"Ouvir no meu fone ou alto-falante"** (mostra o destino real: escolha explícita, padrão do Windows ou o primeiro alto-falante de verdade quando o padrão é o `CABLE Input`; nunca o cabo virtual) e **"Usar como microfone no Discord, OBS ou jogos"** (mostra "✓ VB-Cable instalado" ou, se faltar, o cartão desabilitado com "⚠ Requer o VB-Cable (grátis)" e o painel âmbar "Para usar como microfone, instale o VB-Cable (grátis) — é obrigatório" com o botão de instalação guiada). Selecionar microfone virtual exibe a faixa verde "Microfone virtual pronto" com o passo a passo do `CABLE Output`.
   - **Botão principal** em gradiente verde (ou vermelho "Desligar VoiceChanger" quando ligado) com ícone de power, e linha de status embaixo: "Tudo pronto · DirectML (GPU) · latência estimada ~0,56 s · a IA leva ~5 s para carregar" (a estimativa acompanha o bloco escolhido; em Efeitos mostra a latência do DSP) ou, ligado, "Capturando … tocando em …".
   - **Rodapé**: **"▸ Avançado e diagnóstico — dispositivos, latência, testes"** que expande um cartão com dispositivo de saída, checkbox de saída, medições (`ui_meters`), modelo neural de teste, atalhos e pasta de dados; atalhos em destaque no canto direito. Layout responsivo (mínimo 660×720; cartões e textos se ajustam).
-  - Navegação por teclado/click testada nos estados: IA ocioso, menu de vozes aberto, menu de blocos aberto, aba Efeitos, microfone virtual selecionado, avançado expandido e **rodando com RVC** (status verde, cada bloco de 300 ms convertido, CTA "Desligar").
+  - Estados verificados por captura: IA ocioso, menu de vozes aberto, menu de blocos aberto, aba Efeitos, microfone virtual selecionado, avançado expandido, **rodando com RVC** (status verde, blocos convertidos, CTA "Desligar"), janela estreita e estado **sem VB-Cable** (pílula âmbar, cartão de microfone desabilitado e painel de instalação).
 - **VB-Cable**: detecção de `CABLE Input`/`CABLE Output` e também dos endpoints multi-canal `CABLE In 16ch`/`CABLE Out 16ch` (o par canônico tem preferência; o `16ch` é reconhecido como cabo virtual e nunca vira "alto-falante real"), instalação guiada pelo instalador oficial da VB-Audio (pacote oficial embutido AS IS), instruções de onboarding e atribuição (www.vb-cable.com, donationware, link para doar).
 - **Presets**: 9 embutidos + salvar ajuste atual com nome, sobrescrever, excluir, restaurar padrões.
 - **Persistência** em `%APPDATA%\VoiceChanger\` (ou em `VOICECHANGER_DATA_DIR` se definido): `presets.json`, `settings.json` (preset, parâmetros, monitor, saída, modelo neural, voz RVC, transpose), `models/`.
@@ -117,13 +217,14 @@ crates/
   vc-neural/   ONNX em streaming, worker, fallback, demo embutido — 11 testes
   vc-rvc/      RVC ONNX: ContentVec, RMVPE (mel + decode), gerador, streaming com contexto + SOLA + overlap-add, downloader — 22 testes (1 de rede ignorado)
   vc-app/      binário egui/eframe (main.rs + ui_kit.rs: tema, fontes e widgets desenhados)
+docs/screenshots/  capturas reais do app usadas no README
 tools/gen_demo_model.py   gerador do modelo demo neural (Python + onnx + numpy)
 vendor/vb-cable/          pacote oficial VBCABLE_Driver_Pack46.zip (AS IS) + README de licença
 installer/                VoiceChanger.iss, INFO-BEFORE.txt e build-installer.ps1 (Inno Setup 6)
 test-assets/              artefatos locais de teste (gitignored — ~1 GB de modelos baixados)
 ```
 
-## Como rodar
+## Como rodar (desenvolvimento)
 
 Requer Rust estável (testado com 1.100) e toolchain MSVC no Windows.
 
@@ -158,27 +259,6 @@ cargo run -q -p vc-rvc --example bench_chunks --release -- "test-assets\rvc-test
 cargo run -q -p vc-rvc --example compare_stream --release -- "test-assets\rvc-test\pack_woman1" "test-assets\rvc-test" "test-assets\speech.wav" --chunk-ms 300 --backend directml
 ```
 
-### Usar a voz RVC pelo app
-
-1. Abra o app, vá na aba **Voz real (IA)** (passo 1) e clique em **Baixar modelos básicos (~740 MB)** — o download é verificado por SHA-256 e gravado em `%APPDATA%\VoiceChanger\models\_base\`.
-2. Coloque uma voz RVC em `%APPDATA%\VoiceChanger\models\rvc\<id>\` com `rvc.json` + o ONNX do gerador (o botão **Abrir pasta** mostra o caminho; depois clique em **Atualizar**). Use só vozes próprias/consentidas (veja a nota sobre o modelo `woman_1` abaixo).
-3. Selecione a voz em **Voz**. Em **Ajustes da voz (IA)** ficam o **Tom (transpose)**, o **Bloco de processamento** (padrão **300 ms — recomendado**, modo qualidade; **100 ms — mínima** é o modo turbo) e o botão **Latência mínima**.
-4. No passo 2 escolha **Ouvir no meu fone/alto-falante** (para testar) ou **Usar como microfone…** e clique no botão verde **Ligar VoiceChanger** (~5–8 s para carregar e aquecer o RVC na primeira vez). O app mostra "✓ Voz IA ativa" com as estatísticas; se algo falhar, mostra "A voz IA caiu para os efeitos: …" e o áudio segue com os efeitos de voz.
-5. Para usar em call/jogo, escolha a opção de microfone virtual (VB-Cable) como descrito abaixo.
-
-### Usar como microfone virtual (ex.: Discord) — requer VB-Cable
-
-1. **Instale o VB-Cable pelo app**: na tela inicial, passo 2, o cartão **"Usar como microfone no Discord, OBS ou jogos"** fica desabilitado com o aviso **"⚠ Requer o VB-Cable (grátis)"** e, logo abaixo, aparece o painel âmbar **"Para usar como microfone, instale o VB-Cable (grátis) — é obrigatório"** com o botão **Instalar microfone virtual (VB-Cable)**. O pacote oficial da VB-Audio já vem embutido no executável; conclua a janela do instalador e **reinicie o PC** se o `CABLE Output` não aparecer depois. No cabeçalho, **"⚠ VB-Cable não instalado"** vira **"✓ VB-Cable instalado"** quando os dois endpoints existem.
-2. Com o VB-Cable instalado, o cartão fica selecionável; ao escolhê-lo o app envia o áudio para o **`CABLE Input`** e a faixa verde **"✓ Microfone virtual pronto"** mostra as instruções.
-3. No Discord: Configurações → Voz e vídeo → Dispositivo de entrada → `CABLE Output (VB-Audio Virtual Cable)`. Desative "Ajustes de voz" do Discord para ouvir o efeito puro.
-4. Escolha o preset e/ou a voz RVC e clique em **Ligar VoiceChanger**. Se a inferência falhar ou não acompanhar o tempo real, o app cai para o DSP automaticamente e mostra o motivo.
-
-### Problemas comuns
-
-- **"Fiquei sem som depois de instalar o VB-Cable"**: o instalador da VB-Audio costuma mudar a **saída padrão do Windows para o `CABLE Input`** (e a entrada para o `CABLE Output`). Aí o som do sistema vai para o cabo virtual e não sai em lugar nenhum. Solução: Configurações de Som → escolha seus alto-falantes/fones como **saída padrão** e o microfone real como **entrada padrão** (ou `Win+R` → `mmsys.cpl` → aba Reprodução/Gravação → "Definir como padrão"), e **reinicie o PC** para finalizar a instalação do driver. O app agora se protege disso: o botão "Ouvir no meu fone" escolhe um alto-falante/fone de verdade se o padrão do Windows for o `CABLE Input`, mostra "Vai tocar em: …" e o motor nunca captura o `CABLE Output`.
-- **"erro na captura de áudio: A buffer underrun or overrun occurred"**: é um `ErrorKind::Xrun` do cpal — um engasgo transitório de buffer (comum no arranque de microfones USB), não uma falha do motor. O stream continua rodando; o app agora **conta como "engasgos do dispositivo"** em "Avançado e diagnóstico" em vez de mostrar erro fatal.
-- **Voz IA áspera, picotada ou com cortes**: use o bloco padrão **300 ms (recomendado)** em "Ajustes da voz (IA)", que dá 300 ms de contexto à esquerda + SOLA + crossfade de 40 ms; se ficar pior, teste 400–500 ms. O modo **100 ms (mínima)** é turbo (sem contexto) e prioriza latência. Veja no status se aparece fallback/underrun e ouça os WAVs gerados por `compare_stream` para julgar as emendas.
-
 ### Gerar o instalador (Inno Setup 6)
 
 O instalador do app (que apenas copia `voicechanger.exe`, o pacote oficial do VB-CABLE e a atribuição; **não instala driver nem baixa modelos**) é gerado com:
@@ -206,7 +286,7 @@ Latência mediana dos callbacks: 8.99 ms
 
 ### Modelo demo neural (Fase 3/4)
 
-- tract CPU: 0,020 ms/quadro na sonda de áudio (301 quadros em 3 s, 0 underruns, total ~79–82 ms).
+- tract CPU: 0,020 ms/quadro na sonda de áudio (301 quadros em 3 s, 0 underruns, total ~78–102 ms).
 - `probe_backend` no modelo demo (200 iterações): tract **0,251 ms/quadro**; ORT CPU **0,040 ms/quadro**; DirectML **0,235 ms/quadro**; `auto` → DirectML. Nesse modelo minúsculo o DirectML perde para o ORT CPU (overhead de dispatch); a vantagem aparece em modelos grandes como o RVC.
 - Sonda `--neural` em release (DirectML): 301 quadros em 3 s, 0,583 ms/quadro, 0 underruns, 0 xruns, total ~79,1 ms.
 
@@ -279,7 +359,7 @@ WAVs para escutar (mesma voz, mesmo texto): `test-assets\stream-compare\speech_{
 
 - **RVC em tempo real é MVP**: o modo padrão (bloco 300 ms, preset Natural, DirectML) tem total estimado **~0,56–0,57 s** (bloco 300 + folga 80 + lookahead 40 + inferência ~90–97 ms + ~42 ms de buffers/dispositivo + ~4 ms de callbacks), mais até 10 ms de SOLA. O modo turbo (100 ms, sem contexto) fica em **~0,29 s** (piso: bloco 100 + folga 80 + lookahead 20 + ~48–65 ms de inferência + buffers), mas soa pior de forma global. É adequado para calls; para jogos competitivos, o caminho só-DSP (~0–31 ms) continua sendo o de menor latência. A qualidade da voz **não foi avaliada por escuta humana** até agora — compare os WAVs do `compare_stream` e o status de fallback/underrun no app.
 - **RVC — formato suportado**: apenas geradores RVC v2 com `f0` verdadeiro, `content_dim = 768`, taxa de saída múltipla de 100 Hz × hop (`hop_length = sample_rate/100`) e a assinatura ONNX `phone, phone_lengths, pitch, pitchf, ds, rnd → audio`. Modelos v1 (256), sem pitch (nono) e com outros nomes de entrada não são aceitos. **Sem FAISS retrieval index** (o timbre vem só do gerador). Sem fp16. Reamostragem linear (não mastering-grade). O modelo é carregado inteiro (3 sessões ONNX, ~1,1 GB de pesos; ~2 GB de RAM no total).
-- **Qualidade do RVC foi avaliada só com métricas**: validei com envelope, f0, centroide e distância espectral contra a conversão do arquivo inteiro (num TTS), não com escuta humana nem com voz real. Escute `test-assets\stream-compare\speech_{inteiro,antigo,contexto,novo}.wav`, `test-assets\out_woman1.wav` / `out_woman1_up12.wav` para julgar.
+- **Qualidade do RVC foi avaliada só com métricas**: validei com envelope, f0, centroide e distância espectral contra a conversão do arquivo inteiro (num TTS), não com escuta humana nem com voz real. Escute os WAVs do `compare_stream` para julgar.
 - **Voz de teste**: `woman_1.onnx` veio de `ozada/onnx_rvc` (repositório com licença MIT, mas a origem/consentimento da voz não é verificada) — usar apenas para testes locais; não é baixada nem embutida pelo app. O app só baixa os modelos base (ContentVec/RMVPE, repositórios com licença MIT); vozes precisam ser fornecidas pelo usuário com `license`/`consent` declarados.
 - **Modelo demo neural**: filtro sintético, não é conversão de voz.
 - **Qualidade DSP**: formant warper é PoC (pode soar levemente metálico em shifts grandes); pitch shifter delay-line tem artefatos em shifts grandes; reverb mono com decay fixo; processamento mono.
@@ -306,16 +386,19 @@ Não há assinatura gratuita de driver kernel novo no Windows (a atestação da 
 - `vendor/vb-cable/VBCABLE_Driver_Pack46.zip` — pacote oficial da VB-Audio (origem https://vb-audio.com/Cable/), **sem modificação**, SHA-256 `bc44e8974191a5a2427d6c979e2dab08dbb09925f3f435dfa2f0ba3e45b6eb90` (verificado por teste). O binário embute esses bytes via `include_bytes!`.
 - O EULA dentro do pacote permite copiar/difundir AS IS com atribuição, mas condiciona integrar o pacote em outro procedimento de instalação a acordo do autor; a página de licenciamento da VB-Audio permite distribuição AS IS junto com outro app e fala em instalação silenciosa embutida no modelo donationware. Seguimos o caminho conservador: pacote intacto, instalação iniciada pelo usuário e **setup oficial com a janela dele** (sem modo silencioso), com atribuição (www.vb-cable.com, donationware) e link de doação no app, no instalador e no README.
 - Em ambiente profissional, o distribuidor deve comprar licenças em volume com a VB-Audio. VB-CABLE A+B e C+D não podem ser embutidos.
+- Detalhes completos: [`vendor/vb-cable/README.md`](vendor/vb-cable/README.md).
 
 ## Créditos e licenças de terceiros
 
+> 📄 A lista completa de componentes de terceiros, licenças e atribuições — incluindo as **311 bibliotecas Rust** compiladas no executável, ONNX Runtime, DirectML, fontes embutidas, VB-Cable e modelos baixados — está em **[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)**.
+
 - [VB-Cable](https://vb-audio.com/Cable/) — VB-Audio Software, donationware. Pacote oficial AS IS em `vendor/vb-cable/`; origem www.vb-cable.com; doe em https://shop.vb-audio.com/en/win-apps/11-vb-cable.html
 - **RVC / ContentVec / RMVPE / HuBERT**: RVC-Project (MIT), ContentVec (MIT), RMVPE (MIT), HuBERT/fairseq (MIT). Pesos ONNX usados nos testes/downloader: `ohnoitsaninja/rvc-base-onnx` e `ozada/onnx_rvc` (licença MIT declarada no Hugging Face), com crédito aos autores originais. O modelo de voz `woman_1.onnx` é apenas artefato de teste local.
-- [cpal](https://github.com/RustAudio/cpal), [ringbuf](https://github.com/agerasev/ringbuf), [rustfft](https://github.com/ejmahler/RustFFT), [egui/eframe](https://github.com/emilk/egui), [global-hotkey](https://github.com/tauri-apps/global-hotkey), [zip-rs](https://github.com/zip-rs/zip2), [sha2](https://github.com/RustCrypto/hashes), [windows-sys](https://github.com/microsoft/windows-rs), [tract](https://github.com/sonos/tract), [ndarray](https://github.com/rust-ndarray/ndarray), [ort / ONNX Runtime](https://github.com/pykeio/ort) (MIT; ONNX Runtime © Microsoft, MIT), [ureq](https://github.com/algesten/ureq), [hound](https://github.com/ruuda/hound) — bibliotecas open source usadas pelo projeto.
+- [cpal](https://github.com/RustAudio/cpal), [ringbuf](https://github.com/agerasev/ringbuf), [rustfft](https://github.com/ejmahler/RustFFT), [egui/eframe](https://github.com/emilk/egui), [global-hotkey](https://github.com/tauri-apps/global-hotkey), [zip-rs](https://github.com/zip-rs/zip2), [sha2](https://github.com/RustCrypto/hashes), [windows-sys](https://github.com/microsoft/windows-rs), [tract](https://github.com/sonos/tract), [ndarray](https://github.com/rust-ndarray/ndarray), [ort](https://github.com/pykeio/ort) / [ONNX Runtime](https://github.com/microsoft/onnxruntime) (MIT; © Microsoft), [DirectML](https://www.nuget.org/packages/Microsoft.AI.DirectML) (© Microsoft; redistribuível proprietário), [ureq](https://github.com/algesten/ureq), [hound](https://github.com/ruuda/hound) — bibliotecas usadas pelo projeto (detalhes e licenças em [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)).
 - Modelo demo neural: gerado pelo próprio projeto (`tools/gen_demo_model.py`), licença MIT.
 
 ## Licença
 
 O código próprio deste repositório é distribuído sob a **licença MIT** — veja o arquivo [`LICENSE`](LICENSE) (Copyright © 2026 CowJuice69).
 
-Arquivos e modelos de terceiros mantêm suas próprias licenças: o pacote oficial do VB-CABLE é donationware da VB-Audio (distribuído AS IS; veja `vendor/vb-cable/README.md`), os modelos ONNX baixados sob demanda (ContentVec, RMVPE) e o modelo de teste `woman_1.onnx` seguem as licenças de suas origens, e o modelo demo embutido é MIT (gerado pelo projeto). O uso de modelos de voz exige licença e consentimento declarados no `rvc.json`.
+Arquivos e modelos de terceiros mantêm suas próprias licenças: o pacote oficial do VB-CABLE é donationware da VB-Audio (distribuído AS IS; veja `vendor/vb-cable/README.md`), o `DirectML.dll` segue os termos da Microsoft para DirectML, os modelos ONNX baixados sob demanda (ContentVec, RMVPE) e o modelo de teste `woman_1.onnx` seguem as licenças de suas origens, e o modelo demo embutido é MIT (gerado pelo projeto). O uso de modelos de voz exige licença e consentimento declarados no `rvc.json`. A lista completa está em [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
