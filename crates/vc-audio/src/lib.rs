@@ -40,6 +40,7 @@ pub struct SharedAudio {
     input_dev_us: AtomicU64,
     output_dev_us: AtomicU64,
     xruns: AtomicU32,
+    device_xruns: AtomicU32,
     input_peak_bits: AtomicU32,
     processed_blocks: AtomicU64,
     last_error: Mutex<Option<String>>,
@@ -54,6 +55,7 @@ impl Default for SharedAudio {
             input_dev_us: AtomicU64::new(0),
             output_dev_us: AtomicU64::new(0),
             xruns: AtomicU32::new(0),
+            device_xruns: AtomicU32::new(0),
             input_peak_bits: AtomicU32::new(0),
             processed_blocks: AtomicU64::new(0),
             last_error: Mutex::new(None),
@@ -73,6 +75,17 @@ impl SharedAudio {
     /// engine started.
     pub fn xruns(&self) -> u32 {
         self.xruns.load(Ordering::Relaxed)
+    }
+
+    /// Count of transient device-level buffer glitches (`ErrorKind::Xrun`)
+    /// reported by the audio backend since the engine started. These are
+    /// non-fatal: the stream keeps running and only a brief glitch may occur.
+    pub fn device_xruns(&self) -> u32 {
+        self.device_xruns.load(Ordering::Relaxed)
+    }
+
+    fn record_device_xrun(&self) {
+        self.device_xruns.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Number of input blocks processed since the engine started.
@@ -105,6 +118,7 @@ impl SharedAudio {
         self.input_dev_us.store(0, Ordering::Relaxed);
         self.output_dev_us.store(0, Ordering::Relaxed);
         self.xruns.store(0, Ordering::Relaxed);
+        self.device_xruns.store(0, Ordering::Relaxed);
         self.input_peak_bits.store(0, Ordering::Relaxed);
         self.processed_blocks.store(0, Ordering::Relaxed);
     }
@@ -204,6 +218,20 @@ pub fn output_device_names() -> Vec<String> {
     names
 }
 
+/// True when a recording device name looks like the VB-CABLE virtual
+/// microphone end ("CABLE Output"). The engine never picks it as the capture
+/// source by default, to avoid feeding its own output back into the pipeline.
+pub fn is_virtual_cable_input(name: &str) -> bool {
+    name.to_ascii_lowercase().contains("cable output")
+}
+
+/// Name of the system default output device, if available.
+pub fn default_output_device_name() -> Option<String> {
+    cpal::default_host()
+        .default_output_device()
+        .map(|device| device.to_string())
+}
+
 /// Names of all recording devices currently visible to the audio backend.
 pub fn input_device_names() -> Vec<String> {
     let host = cpal::default_host();
@@ -231,9 +259,25 @@ impl AudioEngine {
         shared.reset_stats();
 
         let host = cpal::default_host();
-        let input_device = host.default_input_device().ok_or_else(|| {
-            AudioError("nenhum dispositivo de entrada (microfone) encontrado".into())
-        })?;
+
+        // Prefer the system default microphone, but never capture from the
+        // VB-CABLE recording end ("CABLE Output"): after installing VB-Cable,
+        // Windows may switch the default input to it and the engine would
+        // capture its own output (silence or feedback loop).
+        let default_input = host.default_input_device();
+        let input_device = match default_input {
+            Some(device) if !is_virtual_cable_input(&device.to_string()) => device,
+            fallback => {
+                let real_input = host.input_devices().ok().and_then(|devices| {
+                    devices
+                        .into_iter()
+                        .find(|device| !is_virtual_cable_input(&device.to_string()))
+                });
+                real_input.or(fallback).ok_or_else(|| {
+                    AudioError("nenhum dispositivo de entrada (microfone) encontrado".into())
+                })?
+            }
+        };
 
         let mut output_device = None;
         if let Some(name) = &options.output_device
@@ -499,7 +543,14 @@ where
                 in_shared.processed_blocks.fetch_add(1, Ordering::Relaxed);
             },
             move |err: cpal::Error| {
-                input_err_shared.set_error(format!("erro na captura de áudio: {err}"));
+                // Xruns (buffer overrun/underrun) are transient glitches: the
+                // stream keeps running, so count them instead of treating them
+                // as a fatal engine error.
+                if err.kind() == cpal::ErrorKind::Xrun {
+                    input_err_shared.record_device_xrun();
+                } else {
+                    input_err_shared.set_error(format!("erro na captura de áudio: {err}"));
+                }
             },
             None,
         )
@@ -572,7 +623,11 @@ where
                 }
             },
             move |err: cpal::Error| {
-                output_err_shared.set_error(format!("erro na reprodução de áudio: {err}"));
+                if err.kind() == cpal::ErrorKind::Xrun {
+                    output_err_shared.record_device_xrun();
+                } else {
+                    output_err_shared.set_error(format!("erro na reprodução de áudio: {err}"));
+                }
             },
             None,
         )
@@ -625,17 +680,36 @@ mod tests {
     }
 
     #[test]
+    fn virtual_cable_capture_is_not_picked_as_microphone() {
+        assert!(is_virtual_cable_input(
+            "CABLE Output (VB-Audio Virtual Cable)"
+        ));
+        assert!(is_virtual_cable_input(
+            "cable output (vb-audio virtual cable)"
+        ));
+        assert!(!is_virtual_cable_input(
+            "CABLE Input (VB-Audio Virtual Cable)"
+        ));
+        assert!(!is_virtual_cable_input(
+            "Microphone (3- USB PnP Audio Device)"
+        ));
+    }
+
+    #[test]
     fn shared_audio_stats_reset() {
         let shared = SharedAudio::default();
         shared.monitor.store(true, Ordering::Relaxed);
         shared.input_dev_us.store(12_000, Ordering::Relaxed);
         shared.output_dev_us.store(8_500, Ordering::Relaxed);
+        shared.record_device_xrun();
+        assert_eq!(shared.device_xruns(), 1);
         assert_eq!(shared.input_device_latency_ms(), Some(12.0));
         shared.reset_stats();
         assert!(shared.latency_ms().is_none());
         assert!(shared.input_device_latency_ms().is_none());
         assert!(shared.output_device_latency_ms().is_none());
         assert_eq!(shared.xruns(), 0);
+        assert_eq!(shared.device_xruns(), 0);
         assert_eq!(shared.processed_blocks(), 0);
         assert!(shared.monitor.load(Ordering::Relaxed));
     }

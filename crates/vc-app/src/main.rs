@@ -95,6 +95,7 @@ struct VoiceChangerApp {
     output_selected: Option<String>,
     output_devices: Vec<String>,
     input_devices: Vec<String>,
+    default_output_name: Option<String>,
     cable_endpoints: CableEndpoints,
     last_device_refresh: Instant,
     cable_installing: bool,
@@ -218,6 +219,7 @@ impl VoiceChangerApp {
             output_selected,
             output_devices: Vec::new(),
             input_devices: Vec::new(),
+            default_output_name: None,
             cable_endpoints: CableEndpoints::default(),
             last_device_refresh: Instant::now(),
             cable_installing: false,
@@ -279,6 +281,7 @@ impl VoiceChangerApp {
     fn refresh_devices(&mut self) {
         self.output_devices = vc_audio::output_device_names();
         self.input_devices = vc_audio::input_device_names();
+        self.default_output_name = vc_audio::default_output_device_name();
         self.cable_endpoints =
             vc_cable::detect_endpoints(&self.output_devices, &self.input_devices);
         self.last_device_refresh = Instant::now();
@@ -400,6 +403,32 @@ impl VoiceChangerApp {
                     .to_string(),
             );
             return;
+        }
+        // Safety: if the user chose "Ouvir no meu fone" but the Windows default
+        // output is the VB-Cable input (common right after installing VB-Cable),
+        // route explicitly to a real speaker/headphone device instead of silence.
+        if self.output_goal() == OutputGoal::Speakers {
+            self.refresh_devices();
+            let default_is_cable = self
+                .default_output_name
+                .as_deref()
+                .map(vc_cable::is_vb_cable_playback)
+                .unwrap_or(false);
+            if default_is_cable
+                && self.output_selected.is_none()
+                && let Some(real) = self
+                    .output_devices
+                    .iter()
+                    .find(|name| !vc_cable::is_vb_cable_playback(name))
+                    .cloned()
+            {
+                self.output_selected = Some(real);
+                self.notice = Some(
+                    "O padrão do Windows está no CABLE Input (microfone virtual); troquei a saída do app para um alto-falante/fone de verdade."
+                        .to_string(),
+                );
+                self.mark_dirty();
+            }
         }
         let (neural_model, rvc) = if let Some(id) = self.rvc_selected.as_ref() {
             let rvc = self
@@ -1097,7 +1126,31 @@ impl VoiceChangerApp {
     fn set_output_goal(&mut self, goal: OutputGoal) {
         match goal {
             OutputGoal::Speakers => {
-                self.output_selected = None;
+                // If the Windows default output is the VB-Cable input, using
+                // "system default" would be silent. In that case pick a real
+                // speaker/headphone device explicitly.
+                self.refresh_devices();
+                let default_is_cable = self
+                    .default_output_name
+                    .as_deref()
+                    .map(vc_cable::is_vb_cable_playback)
+                    .unwrap_or(false);
+                if default_is_cable {
+                    let real = self
+                        .output_devices
+                        .iter()
+                        .find(|name| !vc_cable::is_vb_cable_playback(name))
+                        .cloned();
+                    self.output_selected = real.clone();
+                    self.notice = Some(match real {
+                        Some(name) => format!(
+                            "O padrão do Windows está no CABLE Input (microfone virtual). O VoiceChanger vai tocar em \"{name}\". Para o som voltar em todos os apps, defina os alto-falantes como padrão no Windows ou reinicie o PC."
+                        ),
+                        None => "O padrão do Windows está no CABLE Input (microfone virtual). Defina um alto-falante/fone como padrão no Windows ou reinicie o PC.".to_string(),
+                    });
+                } else {
+                    self.output_selected = None;
+                }
             }
             OutputGoal::VirtualMic => {
                 let Some(playback) = self.cable_endpoints.playback.clone() else {
@@ -1151,9 +1204,16 @@ impl VoiceChangerApp {
             OutputGoal::Speakers,
             egui::RichText::new("Ouvir no meu fone ou alto-falante").size(15.0),
         );
-        ui.small(
-            "   O som processado toca no dispositivo de som padrão do Windows. Use fones para evitar microfonia.",
-        );
+        let speaker_target = match &self.output_selected {
+            Some(name) => name.clone(),
+            None => self
+                .default_output_name
+                .clone()
+                .unwrap_or_else(|| "dispositivo de som padrão do Windows".to_string()),
+        };
+        ui.small(format!(
+            "   Vai tocar em: {speaker_target}. Use fones para evitar microfonia."
+        ));
         if has_cable {
             ui.radio_value(
                 &mut new_goal,
@@ -1392,7 +1452,11 @@ impl VoiceChangerApp {
             });
         }
 
-        ui.label(format!("XRuns: {}", self.shared.xruns()));
+        ui.label(format!(
+            "Falhas de buffer (ring): {} · engasgos do dispositivo: {}",
+            self.shared.xruns(),
+            self.shared.device_xruns()
+        ));
 
         let peak = self.shared.input_peak();
         let db = lin_to_db(peak).clamp(-80.0, 0.0);
@@ -1618,7 +1682,9 @@ impl eframe::App for VoiceChangerApp {
         self.poll_cable_install();
         self.poll_base_download();
 
-        if self.last_device_refresh.elapsed() >= DEVICE_REFRESH_INTERVAL {
+        // Avoid enumerating audio devices while streams are open: device
+        // enumeration can briefly disturb some Windows audio drivers.
+        if self.engine.is_none() && self.last_device_refresh.elapsed() >= DEVICE_REFRESH_INTERVAL {
             self.refresh_devices();
         }
         if let Some(err) = self.shared.take_error() {

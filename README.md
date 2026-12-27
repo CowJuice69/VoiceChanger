@@ -114,7 +114,7 @@ Requer Rust estável (testado com 1.100) e toolchain MSVC no Windows.
 cargo run -p vc-app --release
 
 # testes (unidades e integração leve; não usa os modelos grandes)
-# total atual: 65 testes passando (o teste de rede é ignorado por padrão; ele foi executado com --ignored e passou)
+# total atual: 66 testes passando (o teste de rede é ignorado por padrão; ele foi executado com --ignored e passou)
 cargo test -p vc-dsp -p vc-presets -p vc-audio -p vc-cable -p vc-neural -p vc-rvc
 
 # teste de rede ignorado por padrão (baixa um arquivo pequeno do Hugging Face e valida SHA-256)
@@ -150,6 +150,12 @@ cargo run -q -p vc-rvc --example bench_chunks --release -- "test-assets\rvc-test
 2. Clique em **Usar VB-Cable como saída** (o app seleciona `CABLE Input` e inicia o motor).
 3. No Discord: Configurações → Voz e vídeo → Dispositivo de entrada → `CABLE Output (VB-Audio Virtual Cable)`.
 4. Escolha o preset e/ou a voz RVC. Se a inferência falhar ou não acompanhar o tempo real, o app cai para o DSP automaticamente e mostra o motivo.
+
+### Problemas comuns
+
+- **"Fiquei sem som depois de instalar o VB-Cable"**: o instalador da VB-Audio costuma mudar a **saída padrão do Windows para o `CABLE Input`** (e a entrada para o `CABLE Output`). Aí o som do sistema vai para o cabo virtual e não sai em lugar nenhum. Solução: Configurações de Som → escolha seus alto-falantes/fones como **saída padrão** e o microfone real como **entrada padrão** (ou `Win+R` → `mmsys.cpl` → aba Reprodução/Gravação → "Definir como padrão"), e **reinicie o PC** para finalizar a instalação do driver. O app agora se protege disso: o botão "Ouvir no meu fone" escolhe um alto-falante/fone de verdade se o padrão do Windows for o `CABLE Input`, mostra "Vai tocar em: …" e o motor nunca captura o `CABLE Output`.
+- **"erro na captura de áudio: A buffer underrun or overrun occurred"**: é um `ErrorKind::Xrun` do cpal — um engasgo transitório de buffer (comum no arranque de microfones USB), não uma falha do motor. O stream continua rodando; o app agora **conta como "engasgos do dispositivo"** em "Avançado e diagnóstico" em vez de mostrar erro fatal.
+- **Voz IA áspera ou com cortes**: aumente o **Bloco de processamento** em "Ajustes da voz (IA)" (150–200 ms); veja se aparece fallback/underrun no status.
 
 ### Gerar o instalador (Inno Setup 6)
 
