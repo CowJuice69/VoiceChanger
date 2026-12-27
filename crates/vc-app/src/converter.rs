@@ -499,8 +499,10 @@ mod tests {
     fn downloads_and_extracts_pack_from_release() {
         let dir = temp_dir("pack-net");
         let mut last = 0u64;
-        download_and_extract_pack(&dir, &mut |_phase, done, _total| {
-            last = done;
+        download_and_extract_pack(&dir, &mut |phase, done, _total| {
+            if phase == "Downloading converter pack" && done > last {
+                last = done;
+            }
         })
         .unwrap();
         assert!(pack_installed(&dir));
