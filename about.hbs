@@ -1,0 +1,36 @@
+<!--
+  cargo-about template for VoiceChanger.
+  Regenerate THIRD_PARTY_LICENSES.md with:
+    cargo about generate --offline about.hbs -o THIRD_PARTY_LICENSES.md
+-->
+# Third-Party License Texts — VoiceChanger
+
+Generated with [`cargo about`](https://github.com/EmbarkStudios/cargo-about) from `Cargo.lock`
+(version 0.6.0-beta.1). This file carries the full license texts and copyright notices for the
+third-party Rust crates in the workspace's dependency graph (562 third-party crates, plus the
+8 `vc-*` project crates for completeness). The component overview (VB-Cable, ONNX Runtime,
+DirectML, bundled fonts, downloaded models) lives in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+
+Run `cargo about generate --offline about.hbs -o THIRD_PARTY_LICENSES.md` to refresh it
+whenever `Cargo.lock` changes.
+
+## Crates overview
+
+| Crate | Version | License |
+|---|---|---|
+{{#each crates}}| {{package.name}} | {{package.version}} | {{license}} |
+{{/each}}
+
+## License texts and copyright notices
+
+{{#each licenses}}### {{{name}}} ({{id}})
+
+Used by:
+{{#each used_by}}* {{crate.name}} {{crate.version}}{{#if crate.repository}} — {{crate.repository}}{{/if}}
+{{/each}}
+
+````
+{{{text}}}
+````
+
+{{/each}}
