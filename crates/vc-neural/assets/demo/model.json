@@ -1,0 +1,12 @@
+{
+  "name": "Demo — Neural Filter",
+  "description": "Rede neural minúscula (480 → 8 neurônios tanh → 480) que mistura cada quadro de 10 ms com uma transformação não linear. NÃO é conversão de voz: serve para demonstrar e testar o caminho neural em tempo real.",
+  "version": "1.0.0",
+  "author": "VoiceChanger contributors",
+  "license": "MIT",
+  "consent": "Modelo sintético gerado pelo projeto; nenhuma voz de terceiros.",
+  "sample_rate": 0,
+  "frame_samples": 480,
+  "model_file": "model.onnx",
+  "backend": "auto"
+}

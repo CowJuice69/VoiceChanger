@@ -1,0 +1,7 @@
+[package]
+name = "vc-ort"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+ort = { version = "2.0.0-rc.15", features = ["directml"] }

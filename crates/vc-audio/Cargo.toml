@@ -1,0 +1,11 @@
+[package]
+name = "vc-audio"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+cpal.workspace = true
+ringbuf.workspace = true
+vc-dsp = { path = "../vc-dsp" }
+vc-neural = { path = "../vc-neural" }
+vc-rvc = { path = "../vc-rvc" }

@@ -1,0 +1,16 @@
+[package]
+name = "vc-rvc"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+rustfft = "6.4"
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.11"
+ureq = "2"
+vc-neural = { path = "../vc-neural" }
+vc-ort = { path = "../vc-ort" }
+
+[dev-dependencies]
+hound = "3"

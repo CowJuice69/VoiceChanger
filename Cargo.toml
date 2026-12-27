@@ -1,0 +1,35 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/vc-dsp",
+    "crates/vc-presets",
+    "crates/vc-audio",
+    "crates/vc-cable",
+    "crates/vc-ort",
+    "crates/vc-neural",
+    "crates/vc-rvc",
+    "crates/vc-app",
+]
+
+[workspace.package]
+version = "0.5.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+cpal = "0.18"
+eframe = "0.38"
+global-hotkey = "0.11"
+ringbuf = "0.6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+
+# Keep the RVC DSP (mel front-end, resamplers) optimized in dev builds so
+# benchmarks and `cargo run` reflect release performance.
+[profile.dev.package.vc-rvc]
+opt-level = 2

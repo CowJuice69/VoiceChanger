@@ -1,0 +1,24 @@
+VoiceChanger — informações antes de instalar
+=============================================
+
+O VoiceChanger é um app open source de voice changer para Windows (calls e jogos).
+
+O que este instalador faz:
+- Copia o aplicativo VoiceChanger e o pacote oficial do VB-CABLE (sem nenhuma
+  modificação) para a pasta escolhida.
+- Cria atalhos no menu Iniciar (e, opcionalmente, na área de trabalho).
+- NÃO instala nenhum driver de áudio e NÃO altera configurações do sistema.
+
+Sobre o VB-CABLE (microfone virtual):
+- O pacote incluído é o VBCABLE_Driver_Pack46.zip oficial da VB-Audio,
+  donationware, origem www.vb-cable.com. O VB-CABLE é propriedade da VB-Audio
+  Software e é distribuído AS IS, conforme a licença em
+  https://vb-audio.com/Services/licensing.htm.
+- A instalação do VB-CABLE é opcional e acontece depois, dentro do VoiceChanger:
+  o app extrai o pacote oficial e abre o instalador oficial da VB-Audio com a
+  janela dele (requer permissão de administrador e, normalmente, reiniciar o PC).
+- O VB-CABLE é donationware: se for útil para você, considere apoiar a VB-Audio
+  em https://shop.vb-audio.com/en/win-apps/11-vb-cable.html
+  (em ambiente profissional, adquira licenças em volume com a VB-Audio).
+
+Clique em Avançar para continuar.

@@ -1,0 +1,453 @@
+//! Preset schema and on-disk persistence for VoiceChanger.
+//!
+//! Presets are plain JSON on purpose: easy to inspect, diff, share and evolve.
+//! The schema is forward-compatible: unknown fields are ignored and missing
+//! fields fall back to [`Preset::default`].
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use vc_dsp::DspParams;
+
+/// Directory name used under the user's configuration folder.
+pub const APP_DIR_NAME: &str = "VoiceChanger";
+const PRESETS_FILE: &str = "presets.json";
+const SETTINGS_FILE: &str = "settings.json";
+
+/// A named voice effect configuration.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Preset {
+    pub name: String,
+    pub pitch_semitones: f32,
+    /// Final formant position in semitones (independent from pitch).
+    pub formant_semitones: f32,
+    pub gate_threshold_db: f32,
+    pub gate_attack_ms: f32,
+    pub gate_release_ms: f32,
+    pub eq_low_db: f32,
+    pub eq_mid_db: f32,
+    pub eq_high_db: f32,
+    pub drive_db: f32,
+    pub robot_mix: f32,
+    pub reverb_mix: f32,
+    pub gain_db: f32,
+}
+
+impl Default for Preset {
+    fn default() -> Self {
+        Self {
+            name: "Natural".to_string(),
+            pitch_semitones: 0.0,
+            formant_semitones: 0.0,
+            gate_threshold_db: -50.0,
+            gate_attack_ms: 5.0,
+            gate_release_ms: 80.0,
+            eq_low_db: 0.0,
+            eq_mid_db: 0.0,
+            eq_high_db: 0.0,
+            drive_db: 0.0,
+            robot_mix: 0.0,
+            reverb_mix: 0.0,
+            gain_db: 0.0,
+        }
+    }
+}
+
+impl Preset {
+    /// Builds a preset from raw [`DspParams`].
+    pub fn from_dsp(name: impl Into<String>, p: &DspParams) -> Self {
+        let p = p.clamped();
+        Self {
+            name: name.into(),
+            pitch_semitones: p.pitch_semitones,
+            formant_semitones: p.formant_semitones,
+            gate_threshold_db: p.gate_threshold_db,
+            gate_attack_ms: p.gate_attack_ms,
+            gate_release_ms: p.gate_release_ms,
+            eq_low_db: p.eq_low_db,
+            eq_mid_db: p.eq_mid_db,
+            eq_high_db: p.eq_high_db,
+            drive_db: p.drive_db,
+            robot_mix: p.robot_mix,
+            reverb_mix: p.reverb_mix,
+            gain_db: p.gain_db,
+        }
+    }
+
+    /// Parameters for the DSP chain.
+    pub fn to_dsp(&self) -> DspParams {
+        DspParams {
+            pitch_semitones: self.pitch_semitones,
+            formant_semitones: self.formant_semitones,
+            gate_threshold_db: self.gate_threshold_db,
+            gate_attack_ms: self.gate_attack_ms,
+            gate_release_ms: self.gate_release_ms,
+            eq_low_db: self.eq_low_db,
+            eq_mid_db: self.eq_mid_db,
+            eq_high_db: self.eq_high_db,
+            drive_db: self.drive_db,
+            robot_mix: self.robot_mix,
+            reverb_mix: self.reverb_mix,
+            gain_db: self.gain_db,
+        }
+        .clamped()
+    }
+
+    /// Returns a copy with values clamped to safe ranges and a non-empty name.
+    pub fn sanitized(&self) -> Self {
+        let mut out = Self::from_dsp(self.name.trim(), &self.to_dsp());
+        if out.name.is_empty() {
+            out.name = "Sem nome".to_string();
+        }
+        out
+    }
+
+    /// Serializes the preset as pretty JSON.
+    pub fn to_json(&self) -> Result<String, serde_json::Error> {
+        serde_json::to_string_pretty(&self.sanitized())
+    }
+
+    /// Parses and sanitizes a preset from JSON.
+    pub fn from_json(json: &str) -> Result<Self, serde_json::Error> {
+        let preset: Preset = serde_json::from_str(json.trim_start_matches('\u{feff}'))?;
+        Ok(preset.sanitized())
+    }
+
+    /// Built-in presets used when no `presets.json` exists yet.
+    pub fn builtin() -> Vec<Preset> {
+        vec![
+            Preset::default(),
+            Preset {
+                name: "Agudo".to_string(),
+                pitch_semitones: 4.0,
+                formant_semitones: 3.0,
+                ..Preset::default()
+            },
+            Preset {
+                name: "Grave".to_string(),
+                pitch_semitones: -4.0,
+                formant_semitones: -3.0,
+                ..Preset::default()
+            },
+            Preset {
+                name: "Chipmunk".to_string(),
+                pitch_semitones: 7.0,
+                formant_semitones: 7.0,
+                gate_threshold_db: -45.0,
+                ..Preset::default()
+            },
+            Preset {
+                name: "Monstro".to_string(),
+                pitch_semitones: -7.0,
+                formant_semitones: -7.0,
+                gate_threshold_db: -45.0,
+                reverb_mix: 0.15,
+                ..Preset::default()
+            },
+            Preset {
+                name: "Rádio".to_string(),
+                gate_threshold_db: -30.0,
+                gate_attack_ms: 2.0,
+                gate_release_ms: 40.0,
+                eq_low_db: -12.0,
+                eq_mid_db: 3.0,
+                eq_high_db: 6.0,
+                drive_db: 12.0,
+                gain_db: 1.0,
+                ..Preset::default()
+            },
+            Preset {
+                name: "Robô".to_string(),
+                gate_threshold_db: -40.0,
+                eq_mid_db: 3.0,
+                drive_db: 6.0,
+                robot_mix: 0.85,
+                ..Preset::default()
+            },
+            Preset {
+                name: "Caverna".to_string(),
+                pitch_semitones: -2.0,
+                formant_semitones: -1.0,
+                gate_threshold_db: -45.0,
+                reverb_mix: 0.45,
+                ..Preset::default()
+            },
+            Preset {
+                name: "Megafone".to_string(),
+                gate_threshold_db: -30.0,
+                gate_attack_ms: 1.0,
+                gate_release_ms: 35.0,
+                eq_low_db: -12.0,
+                eq_mid_db: 6.0,
+                eq_high_db: 4.0,
+                drive_db: 20.0,
+                gain_db: -2.0,
+                ..Preset::default()
+            },
+        ]
+    }
+}
+
+/// Persistent app settings stored in `settings.json`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct AppSettings {
+    /// Name of the currently selected preset, if the parameters match one.
+    pub selected_preset: Option<String>,
+    /// Whether audio output (monitor / virtual cable) is enabled.
+    pub monitor: bool,
+    /// Output device name chosen by the user (`None` = system default).
+    pub output_device: Option<String>,
+    /// Neural model folder id chosen by the user (`None` = DSP only).
+    pub neural_model: Option<String>,
+    /// RVC voice pack id chosen by the user (`None` = no RVC voice).
+    pub rvc_model: Option<String>,
+    /// Pitch transposition for the RVC voice (`f0_up_key`), in semitones.
+    pub rvc_transpose: f32,
+    /// RVC streaming chunk duration in milliseconds (`None` = default 500 ms).
+    pub rvc_chunk_ms: Option<u32>,
+    /// Last parameters in use (keeps manual tweaks across restarts).
+    pub current: Preset,
+}
+
+/// Default data directory: `%APPDATA%\VoiceChanger` on Windows and
+/// `$XDG_CONFIG_HOME/VoiceChanger` (or `~/.config/VoiceChanger`) elsewhere,
+/// falling back to `./voicechanger-data`.
+pub fn default_data_dir() -> PathBuf {
+    // Explicit override (portable installs, tests, development).
+    if let Some(custom) = std::env::var_os("VOICECHANGER_DATA_DIR")
+        && !custom.is_empty()
+    {
+        return PathBuf::from(custom);
+    }
+    #[cfg(windows)]
+    {
+        if let Some(appdata) = std::env::var_os("APPDATA")
+            && !appdata.is_empty()
+        {
+            return PathBuf::from(appdata).join(APP_DIR_NAME);
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME")
+            && !xdg.is_empty()
+        {
+            return PathBuf::from(xdg).join(APP_DIR_NAME);
+        }
+        if let Some(home) = std::env::var_os("HOME")
+            && !home.is_empty()
+        {
+            return PathBuf::from(home).join(".config").join(APP_DIR_NAME);
+        }
+    }
+    PathBuf::from("voicechanger-data")
+}
+
+/// Loads presets from `presets.json`. When the file is missing or invalid the
+/// built-in presets are returned and written to disk so the user can edit them.
+pub fn load_presets(dir: &Path) -> Vec<Preset> {
+    let path = dir.join(PRESETS_FILE);
+    if let Ok(text) = fs::read_to_string(&path)
+        && let Ok(list) = serde_json::from_str::<Vec<Preset>>(text.trim_start_matches('\u{feff}'))
+        && !list.is_empty()
+    {
+        return list.iter().map(Preset::sanitized).collect();
+    }
+    let builtins = Preset::builtin();
+    let _ = save_presets(dir, &builtins);
+    builtins
+}
+
+/// Saves presets to `presets.json` atomically (temp file + rename).
+pub fn save_presets(dir: &Path, presets: &[Preset]) -> io::Result<()> {
+    let sanitized: Vec<Preset> = presets.iter().map(Preset::sanitized).collect();
+    write_json(&dir.join(PRESETS_FILE), &sanitized)
+}
+
+/// Loads `settings.json`, falling back to defaults when missing or invalid.
+pub fn load_settings(dir: &Path) -> AppSettings {
+    match fs::read_to_string(dir.join(SETTINGS_FILE)) {
+        Ok(text) => {
+            match serde_json::from_str::<AppSettings>(text.trim_start_matches('\u{feff}')) {
+                Ok(mut settings) => {
+                    settings.current = settings.current.sanitized();
+                    settings
+                }
+                Err(_) => AppSettings::default(),
+            }
+        }
+        Err(_) => AppSettings::default(),
+    }
+}
+
+/// Saves `settings.json` atomically.
+pub fn save_settings(dir: &Path, settings: &AppSettings) -> io::Result<()> {
+    write_json(&dir.join(SETTINGS_FILE), settings)
+}
+
+fn write_json<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)?;
+    }
+    let json = serde_json::to_string_pretty(value)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, json)?;
+    fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("vc-presets-{tag}-{}", std::process::id()))
+    }
+
+    #[test]
+    fn builtin_presets_are_valid() {
+        let presets = Preset::builtin();
+        assert!(presets.len() >= 8);
+        assert_eq!(presets[0], Preset::default());
+        assert!(presets.iter().any(|p| p.robot_mix > 0.5));
+        assert!(presets.iter().any(|p| p.reverb_mix > 0.2));
+        assert!(presets.iter().any(|p| p.eq_low_db < -6.0));
+        assert!(presets.iter().any(|p| p.drive_db > 6.0));
+        for preset in &presets {
+            assert!(!preset.name.trim().is_empty());
+            let roundtrip = preset.to_dsp();
+            assert_eq!(roundtrip, preset.to_dsp().clamped());
+        }
+    }
+
+    #[test]
+    fn json_roundtrip() {
+        let preset = Preset {
+            name: "Custom".to_string(),
+            pitch_semitones: 2.5,
+            formant_semitones: 1.0,
+            gate_threshold_db: -38.0,
+            gate_attack_ms: 3.0,
+            gate_release_ms: 90.0,
+            eq_low_db: -2.0,
+            eq_mid_db: 3.0,
+            eq_high_db: 4.0,
+            drive_db: 5.0,
+            robot_mix: 0.3,
+            reverb_mix: 0.2,
+            gain_db: -2.0,
+        };
+        let json = preset.to_json().unwrap();
+        let parsed = Preset::from_json(&json).unwrap();
+        assert_eq!(parsed, preset);
+        assert!(json.contains("\"pitch_semitones\": 2.5"));
+        assert!(json.contains("\"reverb_mix\": 0.2"));
+    }
+
+    #[test]
+    fn missing_fields_fall_back_to_defaults() {
+        let parsed = Preset::from_json(r#"{"name": "Só pitch", "pitch_semitones": 3}"#).unwrap();
+        assert_eq!(parsed.name, "Só pitch");
+        assert_eq!(parsed.pitch_semitones, 3.0);
+        assert_eq!(
+            parsed.gate_threshold_db,
+            Preset::default().gate_threshold_db
+        );
+        assert_eq!(parsed.reverb_mix, 0.0);
+        assert_eq!(parsed.gain_db, 0.0);
+    }
+
+    #[test]
+    fn unknown_fields_are_ignored() {
+        let parsed = Preset::from_json(r#"{"name": "Futuro", "neural_model": "x"}"#).unwrap();
+        assert_eq!(parsed.name, "Futuro");
+    }
+
+    #[test]
+    fn out_of_range_values_are_sanitized() {
+        let parsed =
+            Preset::from_json(r#"{"pitch_semitones": 99, "gain_db": 99, "name": "  "}"#).unwrap();
+        assert_eq!(parsed.pitch_semitones, 12.0);
+        assert_eq!(parsed.gain_db, 12.0);
+        assert_eq!(parsed.name, "Sem nome");
+    }
+
+    #[test]
+    fn presets_persist_to_disk() {
+        let dir = temp_dir("roundtrip");
+        let _ = fs::remove_dir_all(&dir);
+
+        let created = load_presets(&dir);
+        assert_eq!(created, Preset::builtin());
+        assert!(dir.join(PRESETS_FILE).exists());
+
+        let mut edited = created.clone();
+        edited.push(Preset {
+            name: "Meu efeito".to_string(),
+            reverb_mix: 0.5,
+            ..Preset::default()
+        });
+        save_presets(&dir, &edited).unwrap();
+
+        let loaded = load_presets(&dir);
+        assert_eq!(loaded.len(), edited.len());
+        assert_eq!(loaded.last().unwrap().name, "Meu efeito");
+        assert_eq!(loaded.last().unwrap().reverb_mix, 0.5);
+
+        // Corrupted file falls back to built-ins instead of crashing.
+        fs::write(dir.join(PRESETS_FILE), "{ not json").unwrap();
+        assert_eq!(load_presets(&dir), Preset::builtin());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn settings_persist_to_disk() {
+        let dir = temp_dir("settings");
+        let _ = fs::remove_dir_all(&dir);
+
+        assert_eq!(load_settings(&dir), AppSettings::default());
+
+        let settings = AppSettings {
+            selected_preset: Some("Rádio".to_string()),
+            monitor: true,
+            output_device: Some("CABLE Input (VB-Audio Virtual Cable)".to_string()),
+            neural_model: Some("demo".to_string()),
+            rvc_model: Some("woman1".to_string()),
+            rvc_transpose: 3.0,
+            rvc_chunk_ms: Some(500),
+            current: Preset {
+                name: "Rádio".to_string(),
+                drive_db: 9.0,
+                ..Preset::default()
+            },
+        };
+        save_settings(&dir, &settings).unwrap();
+        let loaded = load_settings(&dir);
+        assert_eq!(loaded.selected_preset.as_deref(), Some("Rádio"));
+        assert!(loaded.monitor);
+        assert_eq!(
+            loaded.output_device.as_deref(),
+            Some("CABLE Input (VB-Audio Virtual Cable)")
+        );
+        assert_eq!(loaded.neural_model.as_deref(), Some("demo"));
+        assert_eq!(loaded.rvc_model.as_deref(), Some("woman1"));
+        assert_eq!(loaded.rvc_transpose, 3.0);
+        assert_eq!(loaded.rvc_chunk_ms, Some(500));
+        assert_eq!(loaded.current.drive_db, 9.0);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn default_data_dir_is_not_empty() {
+        assert!(default_data_dir().ends_with(APP_DIR_NAME));
+    }
+}

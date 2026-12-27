@@ -1,0 +1,524 @@
+//! RVC manifest (`rvc.json`), model discovery and the ONNX inference pipeline.
+
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use serde::{Deserialize, Serialize};
+
+use crate::dsp::{self, HOP_HUBERT, MelFrontend, NoiseRng, RVC_FPS, SR_16K};
+use crate::{BASE_CONTENTVEC_FILE, BASE_RMVPE_FILE, RVC_DIR, RVC_MANIFEST_FILE, RvcError};
+use vc_ort::{Backend, OrtInput, OrtSession};
+
+const CONTENT_DIM: usize = 768;
+const RMVPE_BINS: usize = 360;
+const LATENT_CHANNELS: usize = 192;
+
+/// Per-stage timings of one [`RvcPipeline::convert_profiled`] call, in ms.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RvcStageTimes {
+    pub resample_in_ms: f32,
+    pub contentvec_ms: f32,
+    pub mel_ms: f32,
+    pub rmvpe_ms: f32,
+    pub pitch_prep_ms: f32,
+    pub generator_ms: f32,
+    pub resample_out_ms: f32,
+    pub total_ms: f32,
+}
+
+/// `rvc.json`: describes one RVC voice model pack.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RvcManifest {
+    pub name: String,
+    pub description: String,
+    /// License of the generator weights (required, non-empty).
+    pub license: String,
+    /// Consent / usage rights declaration (required, non-empty).
+    pub consent: String,
+    /// Output sample rate of the generator (RVC v2: 40000 or 48000).
+    pub sample_rate: u32,
+    /// Samples per generator frame; must be `sample_rate / 100` (RVC 100 fps).
+    pub hop_length: usize,
+    /// Content feature dimension (only 768 / RVC v2 is supported for now).
+    pub content_dim: usize,
+    /// Speaker id passed as `ds` to the generator (usually 0).
+    pub speaker_id: i64,
+    /// Whether the generator uses pitch inputs (models with f0). Only `true`
+    /// is supported for now.
+    pub f0: bool,
+    /// Generator ONNX file name inside the model folder (simple file name).
+    pub generator_file: String,
+}
+
+impl Default for RvcManifest {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            description: String::new(),
+            license: String::new(),
+            consent: String::new(),
+            sample_rate: 40_000,
+            hop_length: 400,
+            content_dim: CONTENT_DIM,
+            speaker_id: 0,
+            f0: true,
+            generator_file: "generator.onnx".to_string(),
+        }
+    }
+}
+
+impl RvcManifest {
+    /// Reads and validates `rvc.json` from a model folder.
+    pub fn load(dir: &Path) -> Result<Self, RvcError> {
+        let path = dir.join(RVC_MANIFEST_FILE);
+        let text = std::fs::read_to_string(&path).map_err(|err| {
+            RvcError::new(format!("não foi possível ler {}: {err}", path.display()))
+        })?;
+        let text = text.trim_start_matches('\u{feff}');
+        let manifest: Self = serde_json::from_str(text)
+            .map_err(|err| RvcError::new(format!("rvc.json inválido: {err}")))?;
+        manifest.validate()?;
+        Ok(manifest)
+    }
+
+    pub fn validate(&self) -> Result<(), RvcError> {
+        if self.name.trim().is_empty() {
+            return Err(RvcError::new("rvc.json sem 'name'"));
+        }
+        if self.license.trim().is_empty() {
+            return Err(RvcError::new(
+                "rvc.json sem 'license' (declare a licença do modelo de voz)",
+            ));
+        }
+        if self.consent.trim().is_empty() {
+            return Err(RvcError::new(
+                "rvc.json sem 'consent' (declare voz própria/consentida e direitos de uso)",
+            ));
+        }
+        if !(8_000..=96_000).contains(&self.sample_rate) {
+            return Err(RvcError::new(format!(
+                "sample_rate inválido: {}",
+                self.sample_rate
+            )));
+        }
+        if self.hop_length == 0
+            || (self.sample_rate as usize) != self.hop_length.saturating_mul(RVC_FPS as usize)
+        {
+            return Err(RvcError::new(format!(
+                "hop_length deve ser sample_rate/100 (RVC 100 fps); recebido sample_rate={} hop_length={}",
+                self.sample_rate, self.hop_length
+            )));
+        }
+        if self.content_dim != CONTENT_DIM {
+            return Err(RvcError::new(format!(
+                "content_dim {} não suportado (apenas {CONTENT_DIM}, RVC v2 / ContentVec 768)",
+                self.content_dim
+            )));
+        }
+        if !self.f0 {
+            return Err(RvcError::new(
+                "modelos RVC sem f0 (nono) ainda não são suportados",
+            ));
+        }
+        if self.generator_file.trim().is_empty()
+            || self.generator_file.contains('/')
+            || self.generator_file.contains('\\')
+            || self.generator_file.contains("..")
+        {
+            return Err(RvcError::new(
+                "generator_file deve ser um nome de arquivo simples dentro da pasta do modelo",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// A voice pack folder discovered under `<models_root>/rvc/<id>/`.
+#[derive(Clone, Debug)]
+pub struct RvcModelEntry {
+    pub id: String,
+    pub dir: PathBuf,
+    pub manifest: RvcManifest,
+}
+
+/// Scans `<models_root>/rvc/*/rvc.json` for valid voice packs (sorted by id).
+/// Invalid folders are ignored.
+pub fn discover_rvc_models(models_root: &Path) -> Vec<RvcModelEntry> {
+    let mut entries = Vec::new();
+    let rvc_dir = models_root.join(RVC_DIR);
+    let Ok(read_dir) = std::fs::read_dir(&rvc_dir) else {
+        return entries;
+    };
+    for entry in read_dir.flatten() {
+        let dir = entry.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        let Some(id) = dir.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        if let Ok(manifest) = RvcManifest::load(&dir) {
+            entries.push(RvcModelEntry {
+                id: id.to_string(),
+                dir,
+                manifest,
+            });
+        }
+    }
+    entries.sort_by(|a, b| a.id.cmp(&b.id));
+    entries
+}
+
+/// Finds one RVC voice pack by folder id.
+pub fn find_rvc_model(models_root: &Path, id: &str) -> Option<RvcModelEntry> {
+    discover_rvc_models(models_root)
+        .into_iter()
+        .find(|entry| entry.id == id)
+}
+
+/// Loaded RVC pipeline: shared ContentVec + RMVPE models, voice generator and
+/// the small DSP helpers (log-mel front-end, RNG).
+pub struct RvcPipeline {
+    manifest: RvcManifest,
+    contentvec: OrtSession,
+    rmvpe: OrtSession,
+    generator: OrtSession,
+    mel: MelFrontend,
+    rng: NoiseRng,
+}
+
+impl RvcPipeline {
+    /// Loads from `<models_root>/rvc/<id>/` using `<models_root>/_base/` for the
+    /// shared ContentVec and RMVPE models.
+    pub fn load_from_pack(
+        model_dir: &Path,
+        shared_dir: &Path,
+        backend: Backend,
+    ) -> Result<Self, RvcError> {
+        let manifest = RvcManifest::load(model_dir)?;
+        let generator_path = model_dir.join(&manifest.generator_file);
+        Self::load(&generator_path, manifest, shared_dir, backend)
+    }
+
+    /// Loads the pipeline from explicit paths.
+    pub fn load(
+        generator_path: &Path,
+        manifest: RvcManifest,
+        shared_dir: &Path,
+        backend: Backend,
+    ) -> Result<Self, RvcError> {
+        manifest.validate()?;
+        let contentvec_path = shared_dir.join(BASE_CONTENTVEC_FILE);
+        let rmvpe_path = shared_dir.join(BASE_RMVPE_FILE);
+        for path in [&contentvec_path, &rmvpe_path, generator_path] {
+            if !path.is_file() {
+                return Err(RvcError::new(format!(
+                    "arquivo de modelo não encontrado: {}",
+                    path.display()
+                )));
+            }
+        }
+        let map_ort = |err: vc_ort::OrtError| RvcError::new(err.to_string());
+        let contentvec = OrtSession::load_file(&contentvec_path, backend).map_err(map_ort)?;
+        let rmvpe = OrtSession::load_file(&rmvpe_path, backend).map_err(map_ort)?;
+        let generator = OrtSession::load_file(generator_path, backend).map_err(map_ort)?;
+        Ok(Self {
+            manifest,
+            contentvec,
+            rmvpe,
+            generator,
+            mel: MelFrontend::new(),
+            rng: NoiseRng::default(),
+        })
+    }
+
+    pub fn manifest(&self) -> &RvcManifest {
+        &self.manifest
+    }
+
+    /// Backend actually used by the generator (`"DirectML (GPU)"` or
+    /// `"ONNX Runtime (CPU)"`).
+    pub fn backend_name(&self) -> &'static str {
+        self.generator.backend_name()
+    }
+
+    /// Converts a mono f32 buffer at `engine_rate` and returns audio at the
+    /// same rate and length. `transpose_semitones` shifts the target pitch
+    /// (`f0_up_key`, in semitones; `0.0` keeps the source pitch).
+    ///
+    /// Processes the whole buffer in one shot (best for clips up to a few
+    /// seconds). The buffer is extended with up to 20 ms of silence so the
+    /// RVC frame plan covers its full duration; the output is trimmed back to
+    /// the original length.
+    pub fn convert(
+        &mut self,
+        input: &[f32],
+        engine_rate: u32,
+        transpose_semitones: f32,
+    ) -> Result<Vec<f32>, RvcError> {
+        self.convert_profiled(input, engine_rate, transpose_semitones)
+            .map(|(out, _)| out)
+    }
+
+    /// Like [`Self::convert`], also returning per-stage timings (milliseconds).
+    pub fn convert_profiled(
+        &mut self,
+        input: &[f32],
+        engine_rate: u32,
+        transpose_semitones: f32,
+    ) -> Result<(Vec<f32>, RvcStageTimes), RvcError> {
+        let total_start = Instant::now();
+        let mut times = RvcStageTimes::default();
+        let out_len = input.len();
+        if out_len == 0 || engine_rate == 0 {
+            return Ok((Vec::new(), times));
+        }
+
+        // RVC frame plan: T frames at 100 fps, T = 2F where F is the number of
+        // ContentVec frames (50 fps). To get F frames, the 16 kHz input needs
+        // (F + 1) * 320 samples.
+        let duration = out_len as f64 / engine_rate as f64;
+        let f_plan = ((duration * 50.0).round() as usize).max(1);
+        let n16_needed = (f_plan + 1) * HOP_HUBERT;
+        let resample_in_start = Instant::now();
+        let mut a16 = dsp::resample(input, engine_rate, SR_16K);
+        if a16.len() < n16_needed {
+            a16.resize(n16_needed, 0.0);
+        } else {
+            a16.truncate(n16_needed);
+        }
+        times.resample_in_ms = resample_in_start.elapsed().as_secs_f32() * 1000.0;
+
+        // 1) ContentVec features: source [1,1,n] -> embed [1,F,768].
+        let contentvec_start = Instant::now();
+        let embed = self
+            .contentvec
+            .run(&[("source", OrtInput::f32(&[1, 1, a16.len()], a16.clone()))])
+            .map_err(|err| RvcError::new(format!("ContentVec: {err}")))?
+            .into_iter()
+            .next()
+            .ok_or_else(|| RvcError::new("ContentVec não retornou saída"))?;
+        times.contentvec_ms = contentvec_start.elapsed().as_secs_f32() * 1000.0;
+        if embed.shape.len() != 3 || embed.shape[2] != CONTENT_DIM {
+            return Err(RvcError::new(format!(
+                "ContentVec retornou forma inesperada {:?} (esperado [1, F, {CONTENT_DIM}])",
+                embed.shape
+            )));
+        }
+        let f_frames = embed.shape[1];
+        if f_frames == 0 {
+            return Err(RvcError::new("ContentVec não produziu nenhum quadro"));
+        }
+        let t_frames = 2 * f_frames;
+
+        // Duplicate every ContentVec frame twice (torch interpolate scale 2,
+        // nearest) to reach the 100 fps generator frame rate.
+        let mut phone = Vec::with_capacity(t_frames * CONTENT_DIM);
+        for frame in 0..f_frames {
+            let row = &embed.data[frame * CONTENT_DIM..(frame + 1) * CONTENT_DIM];
+            phone.extend_from_slice(row);
+            phone.extend_from_slice(row);
+        }
+
+        // 2) RMVPE: log-mel [1,128,T] -> salience [1,T,360] -> f0 (100 fps).
+        let mel_start = Instant::now();
+        let (mel, n_frames) = self.mel.log_mel(&a16);
+        let (mel_padded, padded_frames) = dsp::pad_mel_to_multiple_of_32(&mel, n_frames);
+        times.mel_ms = mel_start.elapsed().as_secs_f32() * 1000.0;
+        let rmvpe_start = Instant::now();
+        let salience = self
+            .rmvpe
+            .run(&[("input", OrtInput::f32(&[1, 128, padded_frames], mel_padded))])
+            .map_err(|err| RvcError::new(format!("RMVPE: {err}")))?
+            .into_iter()
+            .next()
+            .ok_or_else(|| RvcError::new("RMVPE não retornou saída"))?;
+        times.rmvpe_ms = rmvpe_start.elapsed().as_secs_f32() * 1000.0;
+        if salience.shape.len() != 3
+            || salience.shape[1] < n_frames
+            || salience.shape[2] != RMVPE_BINS
+        {
+            return Err(RvcError::new(format!(
+                "RMVPE retornou forma inesperada {:?} (esperado [1, >= {n_frames}, {RMVPE_BINS}])",
+                salience.shape
+            )));
+        }
+        let f0_all = dsp::rmvpe_f0(&salience.data, n_frames);
+        if f0_all.len() < t_frames {
+            return Err(RvcError::new(format!(
+                "RMVPE retornou {} quadros de f0, mas o gerador precisa de {t_frames}",
+                f0_all.len()
+            )));
+        }
+        // The RVC pipeline keeps the LAST T pitch frames to align with the
+        // ContentVec frames.
+        let prep_start = Instant::now();
+        let offset = f0_all.len() - t_frames;
+        let transpose = 2.0_f32.powf(transpose_semitones / 12.0);
+        let mut pitch = Vec::with_capacity(t_frames);
+        let mut pitchf = Vec::with_capacity(t_frames);
+        for j in 0..t_frames {
+            let f0 = f0_all[offset + j] * transpose;
+            pitch.push(dsp::f0_to_coarse(f0));
+            pitchf.push(f0);
+        }
+
+        // 3) Generator: phone, phone_lengths, pitch, pitchf, ds, rnd -> audio.
+        let mut rnd = vec![0.0_f32; LATENT_CHANNELS * t_frames];
+        self.rng.fill_normal(&mut rnd);
+        times.pitch_prep_ms = prep_start.elapsed().as_secs_f32() * 1000.0;
+        let generator_start = Instant::now();
+        let audio = self
+            .generator
+            .run(&[
+                ("phone", OrtInput::f32(&[1, t_frames, CONTENT_DIM], phone)),
+                ("phone_lengths", OrtInput::i64(&[1], vec![t_frames as i64])),
+                ("pitch", OrtInput::i64(&[1, t_frames], pitch)),
+                ("pitchf", OrtInput::f32(&[1, t_frames], pitchf)),
+                ("ds", OrtInput::i64(&[1], vec![self.manifest.speaker_id])),
+                ("rnd", OrtInput::f32(&[1, LATENT_CHANNELS, t_frames], rnd)),
+            ])
+            .map_err(|err| RvcError::new(format!("gerador RVC: {err}")))?
+            .into_iter()
+            .next()
+            .ok_or_else(|| RvcError::new("gerador RVC não retornou saída"))?;
+        times.generator_ms = generator_start.elapsed().as_secs_f32() * 1000.0;
+        let expected = t_frames * self.manifest.hop_length;
+        if audio.data.len() < expected {
+            return Err(RvcError::new(format!(
+                "gerador retornou {} amostras; esperado {expected} ({t_frames} quadros × hop {})",
+                audio.data.len(),
+                self.manifest.hop_length
+            )));
+        }
+
+        // 4) Back to the engine sample rate, trimmed/padded to the input length.
+        let resample_out_start = Instant::now();
+        let mut out = dsp::resample(
+            &audio.data[..expected],
+            self.manifest.sample_rate,
+            engine_rate,
+        );
+        out.resize(out_len, 0.0);
+        times.resample_out_ms = resample_out_start.elapsed().as_secs_f32() * 1000.0;
+        times.total_ms = total_start.elapsed().as_secs_f32() * 1000.0;
+        Ok((out, times))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_root(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("vc-rvc-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    fn valid_manifest() -> RvcManifest {
+        RvcManifest {
+            name: "Voz teste".to_string(),
+            description: "teste".to_string(),
+            license: "MIT".to_string(),
+            consent: "voz sintética de teste".to_string(),
+            ..Default::default()
+        }
+    }
+
+    fn write_pack(dir: &Path, manifest: &RvcManifest) {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(
+            dir.join(RVC_MANIFEST_FILE),
+            serde_json::to_string_pretty(manifest).unwrap(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn manifest_validation_rules() {
+        let mut manifest = valid_manifest();
+        manifest.validate().unwrap();
+
+        manifest.license.clear();
+        assert!(manifest.validate().is_err(), "sem licença deve falhar");
+        manifest.license = "MIT".into();
+
+        manifest.consent.clear();
+        assert!(manifest.validate().is_err(), "sem consent deve falhar");
+        manifest.consent = "voz própria".into();
+
+        manifest.hop_length = 333;
+        assert!(manifest.validate().is_err(), "hop deve ser sample_rate/100");
+        manifest.hop_length = 400;
+
+        manifest.content_dim = 256;
+        assert!(manifest.validate().is_err(), "só 768 é suportado");
+        manifest.content_dim = 768;
+
+        manifest.f0 = false;
+        assert!(manifest.validate().is_err(), "nono ainda não suportado");
+        manifest.f0 = true;
+
+        manifest.generator_file = "../fora.onnx".into();
+        assert!(manifest.validate().is_err());
+        manifest.generator_file = "voz.onnx".into();
+        manifest.validate().unwrap();
+    }
+
+    #[test]
+    fn manifest_load_accepts_utf8_bom() {
+        let dir = temp_root("bom");
+        let pack = dir.join("voz");
+        std::fs::create_dir_all(&pack).unwrap();
+        let mut text = String::from("\u{feff}");
+        text.push_str(&serde_json::to_string(&valid_manifest()).unwrap());
+        std::fs::write(pack.join(RVC_MANIFEST_FILE), text).unwrap();
+        let loaded = RvcManifest::load(&pack).unwrap();
+        assert_eq!(loaded.name, "Voz teste");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn discovery_finds_valid_packs_and_ignores_invalid_ones() {
+        let root = temp_root("discover");
+        let rvc = root.join(RVC_DIR);
+        write_pack(&rvc.join("voz_a"), &valid_manifest());
+        let mut other = valid_manifest();
+        other.name = "Outra voz".into();
+        write_pack(&rvc.join("z_voz"), &other);
+        // Pasta sem rvc.json e pasta com manifesto inválido.
+        std::fs::create_dir_all(rvc.join("vazia")).unwrap();
+        std::fs::create_dir_all(rvc.join("invalida")).unwrap();
+        std::fs::write(rvc.join("invalida").join(RVC_MANIFEST_FILE), "{ nada").unwrap();
+
+        let entries = discover_rvc_models(&root);
+        let ids: Vec<&str> = entries.iter().map(|entry| entry.id.as_str()).collect();
+        assert_eq!(ids, vec!["voz_a", "z_voz"]);
+        assert_eq!(entries[1].manifest.name, "Outra voz");
+        assert_eq!(
+            find_rvc_model(&root, "voz_a").unwrap().manifest.name,
+            "Voz teste"
+        );
+        assert!(find_rvc_model(&root, "nao_existe").is_none());
+        assert!(discover_rvc_models(&root.join("sem_pasta")).is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn pipeline_load_reports_missing_model_files() {
+        let root = temp_root("missing");
+        let pack = root.join("voz");
+        write_pack(&pack, &valid_manifest());
+        std::fs::write(pack.join("generator.onnx"), b"fake").unwrap();
+        let shared = root.join("base");
+        std::fs::create_dir_all(&shared).unwrap();
+        let err = match RvcPipeline::load_from_pack(&pack, &shared, Backend::Cpu) {
+            Ok(_) => panic!("arquivos base ausentes deveriam falhar"),
+            Err(err) => err,
+        };
+        assert!(err.to_string().contains("não encontrado"), "{err}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

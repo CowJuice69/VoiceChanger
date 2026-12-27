@@ -1,0 +1,18 @@
+[package]
+name = "vc-app"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "voicechanger"
+path = "src/main.rs"
+
+[dependencies]
+eframe.workspace = true
+global-hotkey.workspace = true
+vc-audio = { path = "../vc-audio" }
+vc-cable = { path = "../vc-cable" }
+vc-neural = { path = "../vc-neural" }
+vc-rvc = { path = "../vc-rvc" }
+vc-dsp = { path = "../vc-dsp" }
+vc-presets = { path = "../vc-presets" }

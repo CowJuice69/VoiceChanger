@@ -1,0 +1,642 @@
+//! Audio I/O for VoiceChanger.
+//!
+//! Pipeline: capture (default input device) -> DSP chain -> lock-free ring
+//! buffer -> monitor playback (default output device). The output callback
+//! always drains the ring, even with monitoring off, so latency can be
+//! measured without making sound.
+
+use std::fmt;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::{FromSample, Sample, SampleFormat, SizedSample, StreamConfig};
+use ringbuf::HeapRb;
+use ringbuf::traits::{Consumer, Producer, Split};
+use vc_dsp::{AtomicDspParams, DEFAULT_PITCH_WINDOW_MS, DspChain, DspParams};
+use vc_neural::{NeuralStats, NeuralStream};
+
+/// Error raised while setting up or running the audio engine.
+#[derive(Debug, Clone)]
+pub struct AudioError(pub String);
+
+impl fmt::Display for AudioError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for AudioError {}
+
+/// State shared between the audio callbacks and the UI thread. All fields are
+/// lock-free except `last_error`, which is only touched by error callbacks and
+/// the UI (never by the real-time path).
+pub struct SharedAudio {
+    pub params: AtomicDspParams,
+    pub monitor: AtomicBool,
+    latency_us: AtomicU64,
+    input_dev_us: AtomicU64,
+    output_dev_us: AtomicU64,
+    xruns: AtomicU32,
+    input_peak_bits: AtomicU32,
+    processed_blocks: AtomicU64,
+    last_error: Mutex<Option<String>>,
+}
+
+impl Default for SharedAudio {
+    fn default() -> Self {
+        Self {
+            params: AtomicDspParams::default(),
+            monitor: AtomicBool::new(false),
+            latency_us: AtomicU64::new(0),
+            input_dev_us: AtomicU64::new(0),
+            output_dev_us: AtomicU64::new(0),
+            xruns: AtomicU32::new(0),
+            input_peak_bits: AtomicU32::new(0),
+            processed_blocks: AtomicU64::new(0),
+            last_error: Mutex::new(None),
+        }
+    }
+}
+
+impl SharedAudio {
+    /// Smoothed callback-to-callback latency in milliseconds, or `None` until
+    /// the first block has gone through the pipeline.
+    pub fn latency_ms(&self) -> Option<f32> {
+        let us = self.latency_us.load(Ordering::Relaxed);
+        (us > 0).then_some(us as f32 / 1000.0)
+    }
+
+    /// Count of dropped (ring full) or missing (ring empty) samples since the
+    /// engine started.
+    pub fn xruns(&self) -> u32 {
+        self.xruns.load(Ordering::Relaxed)
+    }
+
+    /// Number of input blocks processed since the engine started.
+    pub fn processed_blocks(&self) -> u64 {
+        self.processed_blocks.load(Ordering::Relaxed)
+    }
+
+    /// Peak amplitude observed at the input (linear, 0..=1).
+    pub fn input_peak(&self) -> f32 {
+        f32::from_bits(self.input_peak_bits.load(Ordering::Relaxed))
+    }
+
+    /// Input device latency reported by the backend timestamps (capture ->
+    /// callback), in milliseconds. `None` when the backend does not report it.
+    pub fn input_device_latency_ms(&self) -> Option<f32> {
+        let us = self.input_dev_us.load(Ordering::Relaxed);
+        (us > 0).then_some(us as f32 / 1000.0)
+    }
+
+    /// Output device latency reported by the backend timestamps (callback ->
+    /// predicted playback), in milliseconds. `None` when unknown.
+    pub fn output_device_latency_ms(&self) -> Option<f32> {
+        let us = self.output_dev_us.load(Ordering::Relaxed);
+        (us > 0).then_some(us as f32 / 1000.0)
+    }
+
+    /// Clears per-run counters; keeps parameters and the monitor flag.
+    pub fn reset_stats(&self) {
+        self.latency_us.store(0, Ordering::Relaxed);
+        self.input_dev_us.store(0, Ordering::Relaxed);
+        self.output_dev_us.store(0, Ordering::Relaxed);
+        self.xruns.store(0, Ordering::Relaxed);
+        self.input_peak_bits.store(0, Ordering::Relaxed);
+        self.processed_blocks.store(0, Ordering::Relaxed);
+    }
+
+    pub fn set_error(&self, message: String) {
+        if let Ok(mut slot) = self.last_error.lock() {
+            *slot = Some(message);
+        }
+    }
+
+    pub fn take_error(&self) -> Option<String> {
+        self.last_error.lock().ok().and_then(|mut slot| slot.take())
+    }
+}
+
+/// Devices and formats actually opened by the engine.
+#[derive(Clone, Debug)]
+pub struct EngineInfo {
+    pub input_name: String,
+    pub output_name: String,
+    pub input_rate: u32,
+    pub output_rate: u32,
+    pub input_channels: u16,
+    pub output_channels: u16,
+    pub input_format: String,
+    pub output_format: String,
+    pub pitch_window_ms: f32,
+    /// Display name of the active neural model, if any.
+    pub neural_name: Option<String>,
+    /// Warning when a requested neural model could not be loaded (the engine
+    /// still starts with the DSP-only path).
+    pub neural_warning: Option<String>,
+    /// Backend actually running the neural model (`"DirectML (GPU)"`,
+    /// `"ONNX Runtime (CPU)"`, `"tract (CPU)"`), when active.
+    pub neural_backend: Option<String>,
+    /// Estimated latency added by the neural stage, in milliseconds.
+    pub neural_latency_ms: Option<f32>,
+}
+
+/// Running audio engine. Dropping it stops both streams.
+pub struct AudioEngine {
+    _input: cpal::Stream,
+    _output: cpal::Stream,
+    pub info: EngineInfo,
+    neural_stats: Option<Arc<NeuralStats>>,
+}
+
+impl AudioEngine {
+    /// Runtime counters of the neural stage, when a model is active.
+    pub fn neural_stats(&self) -> Option<&Arc<NeuralStats>> {
+        self.neural_stats.as_ref()
+    }
+}
+
+/// Options for the real-time RVC voice stage.
+#[derive(Clone, Debug)]
+pub struct RvcEngineOptions {
+    /// Voice pack folder (`rvc.json` + generator ONNX).
+    pub model_dir: PathBuf,
+    /// Shared base models folder (`contentvec_768.onnx`, `rmvpe.onnx`).
+    pub shared_dir: PathBuf,
+    /// Pitch transposition (`f0_up_key`) in semitones.
+    pub transpose_semitones: f32,
+    /// Chunk duration in milliseconds (streaming latency floor).
+    pub chunk_ms: u32,
+}
+
+/// Options for opening the audio engine.
+#[derive(Clone, Debug, Default)]
+pub struct EngineOptions {
+    /// Exact output device name to render to (e.g. the VB-CABLE playback
+    /// endpoint "CABLE Input (VB-Audio Virtual Cable)"). `None` uses the system
+    /// default output. When set but not found, the engine falls back to the
+    /// default output; callers can compare [`EngineInfo::output_name`] with the
+    /// requested name to detect that.
+    pub output_device: Option<String>,
+    /// Folder of the neural model to load (with `model.json` + ONNX file).
+    /// `None` keeps the engine on the DSP-only path. If the model cannot be
+    /// loaded the engine still starts with the DSP and reports why in
+    /// [`EngineInfo::neural_warning`].
+    pub neural_model: Option<PathBuf>,
+    /// Optional real-time RVC voice stage. Takes precedence over
+    /// `neural_model` when both are set. Loading failures also degrade to the
+    /// DSP-only path with a warning in [`EngineInfo::neural_warning`].
+    pub rvc: Option<RvcEngineOptions>,
+}
+
+/// Names of all playback devices currently visible to the audio backend.
+pub fn output_device_names() -> Vec<String> {
+    let host = cpal::default_host();
+    let mut names: Vec<String> = host
+        .output_devices()
+        .map(|devices| devices.map(|device| device.to_string()).collect())
+        .unwrap_or_default();
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// Names of all recording devices currently visible to the audio backend.
+pub fn input_device_names() -> Vec<String> {
+    let host = cpal::default_host();
+    let mut names: Vec<String> = host
+        .input_devices()
+        .map(|devices| devices.map(|device| device.to_string()).collect())
+        .unwrap_or_default();
+    names.sort();
+    names.dedup();
+    names
+}
+
+impl AudioEngine {
+    /// Opens the default input and output devices and starts processing.
+    pub fn start(shared: Arc<SharedAudio>) -> Result<Self, AudioError> {
+        Self::start_with(shared, EngineOptions::default())
+    }
+
+    /// Opens the default input device and the chosen output device and starts
+    /// processing.
+    pub fn start_with(
+        shared: Arc<SharedAudio>,
+        options: EngineOptions,
+    ) -> Result<Self, AudioError> {
+        shared.reset_stats();
+
+        let host = cpal::default_host();
+        let input_device = host.default_input_device().ok_or_else(|| {
+            AudioError("nenhum dispositivo de entrada (microfone) encontrado".into())
+        })?;
+
+        let mut output_device = None;
+        if let Some(name) = &options.output_device
+            && let Ok(devices) = host.output_devices()
+        {
+            output_device = devices
+                .into_iter()
+                .find(|device| device.to_string() == *name);
+        }
+        let output_device = match output_device.or_else(|| host.default_output_device()) {
+            Some(device) => device,
+            None => {
+                return Err(AudioError(
+                    "nenhum dispositivo de saída (alto-falante/fone) encontrado".into(),
+                ));
+            }
+        };
+
+        let input_supported = input_device.default_input_config().map_err(|e| {
+            AudioError(format!("falha ao consultar a configuração de entrada: {e}"))
+        })?;
+        let output_supported = output_device
+            .default_output_config()
+            .map_err(|e| AudioError(format!("falha ao consultar a configuração de saída: {e}")))?;
+
+        let input_format = input_supported.sample_format();
+        let output_format = output_supported.sample_format();
+        let input_config: StreamConfig = input_supported.config();
+        let output_config: StreamConfig = output_supported.config();
+
+        // Optional neural stage (RVC voice or fixed-frame model). Any failure
+        // here degrades gracefully to the DSP-only path, with a warning the
+        // caller can show.
+        let mut neural_warning = None;
+        let neural = if let Some(rvc) = &options.rvc {
+            let stream_options = vc_rvc::RvcStreamOptions {
+                model_dir: rvc.model_dir.clone(),
+                shared_dir: rvc.shared_dir.clone(),
+                transpose_semitones: rvc.transpose_semitones,
+                chunk_ms: rvc.chunk_ms,
+            };
+            match vc_rvc::spawn_rvc_stream(&stream_options, input_config.sample_rate) {
+                Ok(stream) => Some(stream),
+                Err(err) => {
+                    neural_warning = Some(format!("Voz RVC indisponível: {err}. Usando só o DSP."));
+                    None
+                }
+            }
+        } else {
+            match &options.neural_model {
+                Some(dir) => match NeuralStream::spawn_from_dir(dir, input_config.sample_rate) {
+                    Ok(stream) => Some(stream),
+                    Err(err) => {
+                        neural_warning = Some(format!(
+                            "Modelo neural indisponível: {err}. Usando só o DSP."
+                        ));
+                        None
+                    }
+                },
+                None => None,
+            }
+        };
+        let neural_name = neural.as_ref().map(|s| s.manifest().name.clone());
+        let neural_backend = neural.as_ref().map(|s| s.backend_name().to_string());
+        let neural_latency_ms = neural.as_ref().map(|s| s.latency_ms());
+        let neural_stats = neural.as_ref().map(|s| s.stats().clone());
+
+        let info = EngineInfo {
+            input_name: input_device.to_string(),
+            output_name: output_device.to_string(),
+            input_rate: input_config.sample_rate,
+            output_rate: output_config.sample_rate,
+            input_channels: input_config.channels,
+            output_channels: output_config.channels,
+            input_format: format!("{input_format:?}"),
+            output_format: format!("{output_format:?}"),
+            pitch_window_ms: DEFAULT_PITCH_WINDOW_MS,
+            neural_name,
+            neural_warning,
+            neural_backend,
+            neural_latency_ms,
+        };
+
+        let epoch = Instant::now();
+
+        macro_rules! build {
+            ($input_type:ty, $output_type:ty) => {
+                run_typed::<$input_type, $output_type>(
+                    &input_device,
+                    &output_device,
+                    &input_config,
+                    &output_config,
+                    shared.clone(),
+                    epoch,
+                    neural,
+                )
+            };
+        }
+
+        let (input_stream, output_stream) = match (input_format, output_format) {
+            (SampleFormat::F32, SampleFormat::F32) => build!(f32, f32),
+            (SampleFormat::F32, SampleFormat::I16) => build!(f32, i16),
+            (SampleFormat::F32, SampleFormat::U16) => build!(f32, u16),
+            (SampleFormat::I16, SampleFormat::F32) => build!(i16, f32),
+            (SampleFormat::I16, SampleFormat::I16) => build!(i16, i16),
+            (SampleFormat::I16, SampleFormat::U16) => build!(i16, u16),
+            (SampleFormat::U16, SampleFormat::F32) => build!(u16, f32),
+            (SampleFormat::U16, SampleFormat::I16) => build!(u16, i16),
+            (SampleFormat::U16, SampleFormat::U16) => build!(u16, u16),
+            _ => {
+                return Err(AudioError(format!(
+                    "formatos de amostra não suportados ainda: entrada {input_format:?}, saída {output_format:?}"
+                )));
+            }
+        }?;
+
+        input_stream
+            .play()
+            .map_err(|e| AudioError(format!("falha ao iniciar a captura: {e}")))?;
+        output_stream
+            .play()
+            .map_err(|e| AudioError(format!("falha ao iniciar a reprodução: {e}")))?;
+
+        Ok(Self {
+            _input: input_stream,
+            _output: output_stream,
+            info,
+            neural_stats,
+        })
+    }
+}
+
+/// Streaming linear resampler used when input and output sample rates differ.
+struct LinearResampler {
+    step: f64,
+    pos: f64,
+    prev: f32,
+    initialized: bool,
+}
+
+impl LinearResampler {
+    fn new(input_rate: u32, output_rate: u32) -> Self {
+        Self {
+            step: (input_rate.max(1) as f64) / (output_rate.max(1) as f64),
+            pos: 0.0,
+            prev: 0.0,
+            initialized: false,
+        }
+    }
+
+    fn process_block(&mut self, input: &[f32], out: &mut Vec<f32>) {
+        for &x in input {
+            if !self.initialized {
+                self.prev = x;
+                self.initialized = true;
+                continue;
+            }
+            while self.pos < 1.0 {
+                out.push(self.prev + (x - self.prev) * self.pos as f32);
+                self.pos += self.step;
+            }
+            self.pos -= 1.0;
+            self.prev = x;
+        }
+    }
+}
+
+fn run_typed<TIn, TOut>(
+    input_device: &cpal::Device,
+    output_device: &cpal::Device,
+    input_config: &StreamConfig,
+    output_config: &StreamConfig,
+    shared: Arc<SharedAudio>,
+    epoch: Instant,
+    neural: Option<NeuralStream>,
+) -> Result<(cpal::Stream, cpal::Stream), AudioError>
+where
+    TIn: SizedSample + Sample + Send + 'static,
+    f32: FromSample<TIn>,
+    TOut: SizedSample + Sample + FromSample<f32> + Send + 'static,
+{
+    let in_channels = input_config.channels as usize;
+    let out_channels = output_config.channels as usize;
+    let in_rate = input_config.sample_rate;
+    let out_rate = output_config.sample_rate;
+
+    // 500 ms of ring buffer: plenty of headroom for a PoC; the actual latency
+    // is whatever the ring currently holds, not the ring capacity.
+    let ring_capacity = ((out_rate as usize) / 2).max(4096);
+    let ring = HeapRb::<f32>::new(ring_capacity);
+    let (mut producer, mut consumer) = ring.split();
+
+    // One timestamp per input block, so the output callback can measure the
+    // age of the exact block it is consuming.
+    let timestamp_ring = HeapRb::<u64>::new(4096);
+    let (mut ts_producer, mut ts_consumer) = timestamp_ring.split();
+
+    // ---------- input (capture + DSP) ----------
+    let in_shared = shared.clone();
+    let mut chain = DspChain::new(in_rate as f32, DEFAULT_PITCH_WINDOW_MS);
+    let mut mono: Vec<f32> = Vec::with_capacity(16_384);
+    let mut processed: Vec<f32> = Vec::with_capacity(16_384);
+    let mut resampled: Vec<f32> = Vec::with_capacity(32_768);
+    let mut resampler = (in_rate != out_rate).then(|| LinearResampler::new(in_rate, out_rate));
+    let mut neural = neural;
+
+    let input_err_shared = shared.clone();
+    let input_stream = input_device
+        .build_input_stream::<TIn, _, _>(
+            *input_config,
+            move |data: &[TIn], info: &cpal::InputCallbackInfo| {
+                let arrival_us = epoch.elapsed().as_micros() as u64;
+                let ts = info.timestamp();
+                let dev_us = ts
+                    .callback
+                    .saturating_duration_since(ts.capture)
+                    .as_micros() as u64;
+                if dev_us < 1_000_000 {
+                    in_shared.input_dev_us.store(dev_us, Ordering::Relaxed);
+                }
+                let params = in_shared.params.load();
+
+                mono.clear();
+                for frame in data.chunks_exact(in_channels) {
+                    let mut sum = 0.0_f32;
+                    for raw in frame {
+                        sum += f32::from_sample(*raw);
+                    }
+                    mono.push(sum / in_channels as f32);
+                }
+                if mono.is_empty() {
+                    return;
+                }
+
+                let peak = mono.iter().fold(0.0_f32, |m, &v| m.max(v.abs()));
+                in_shared
+                    .input_peak_bits
+                    .store(peak.to_bits(), Ordering::Relaxed);
+
+                processed.clear();
+                processed.extend_from_slice(&mono);
+                chain.process_block(&mut processed, &params);
+                // Optional neural stage. On fallback it leaves the block as
+                // the DSP output, so the pipeline keeps working seamlessly.
+                if let Some(neural) = neural.as_mut() {
+                    neural.process_block(&mut processed);
+                }
+
+                let (samples, pushed) = match resampler.as_mut() {
+                    Some(rs) => {
+                        resampled.clear();
+                        rs.process_block(&processed, &mut resampled);
+                        (resampled.as_slice(), producer.push_slice(&resampled))
+                    }
+                    None => (processed.as_slice(), producer.push_slice(&processed)),
+                };
+                if pushed < samples.len() {
+                    in_shared
+                        .xruns
+                        .fetch_add((samples.len() - pushed) as u32, Ordering::Relaxed);
+                }
+                let _ = ts_producer.try_push(arrival_us);
+                in_shared.processed_blocks.fetch_add(1, Ordering::Relaxed);
+            },
+            move |err: cpal::Error| {
+                input_err_shared.set_error(format!("erro na captura de áudio: {err}"));
+            },
+            None,
+        )
+        .map_err(|e| AudioError(format!("falha ao abrir o stream de entrada: {e}")))?;
+
+    // ---------- output (monitor playback) ----------
+    let out_shared = shared.clone();
+    let mut scratch: Vec<f32> = Vec::with_capacity(16_384);
+    let mut latency_smoothed_us = 0.0_f32;
+    let mut has_latency = false;
+    // Output callbacks run briefly before the capture stream has filled the
+    // pipeline; underruns during that warm-up window are expected.
+    let mut warmup_callbacks: u32 = 60;
+
+    let output_err_shared = shared.clone();
+    let output_stream = output_device
+        .build_output_stream::<TOut, _, _>(
+            *output_config,
+            move |data: &mut [TOut], info: &cpal::OutputCallbackInfo| {
+                let frames = data.len() / out_channels;
+                scratch.clear();
+                scratch.resize(frames, 0.0);
+
+                let ts = info.timestamp();
+                let dev_us = ts
+                    .playback
+                    .saturating_duration_since(ts.callback)
+                    .as_micros() as u64;
+                if dev_us < 1_000_000 {
+                    out_shared.output_dev_us.store(dev_us, Ordering::Relaxed);
+                }
+
+                let got = consumer.pop_slice(&mut scratch[..frames]);
+                let monitor = out_shared.monitor.load(Ordering::Relaxed);
+                for (i, frame) in data.chunks_mut(out_channels).enumerate() {
+                    let value = if monitor && i < got { scratch[i] } else { 0.0 };
+                    let sample: TOut = TOut::from_sample(value);
+                    frame.fill(sample);
+                }
+
+                if got > 0
+                    && let Some(sent_us) = ts_consumer.try_pop()
+                {
+                    let now_us = epoch.elapsed().as_micros() as u64;
+                    let age_us = now_us.saturating_sub(sent_us) as f32;
+                    // Ignore absurd values (e.g. after the input stalled).
+                    if age_us < 2_000_000.0 {
+                        latency_smoothed_us = if has_latency {
+                            latency_smoothed_us * 0.9 + age_us * 0.1
+                        } else {
+                            has_latency = true;
+                            age_us
+                        };
+                        out_shared
+                            .latency_us
+                            .store(latency_smoothed_us as u64, Ordering::Relaxed);
+                    }
+                }
+
+                let steady = if warmup_callbacks > 0 {
+                    warmup_callbacks -= 1;
+                    false
+                } else {
+                    true
+                };
+                if got < frames && steady {
+                    out_shared
+                        .xruns
+                        .fetch_add((frames - got) as u32, Ordering::Relaxed);
+                }
+            },
+            move |err: cpal::Error| {
+                output_err_shared.set_error(format!("erro na reprodução de áudio: {err}"));
+            },
+            None,
+        )
+        .map_err(|e| AudioError(format!("falha ao abrir o stream de saída: {e}")))?;
+
+    Ok((input_stream, output_stream))
+}
+
+/// Current DSP parameters (re-exported for convenience in tests/examples).
+pub fn default_params() -> DspParams {
+    DspParams::default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resampler_preserves_length_when_rates_match() {
+        let mut rs = LinearResampler::new(48_000, 48_000);
+        let input: Vec<f32> = (0..100).map(|i| i as f32).collect();
+        let mut out = Vec::new();
+        rs.process_block(&input, &mut out);
+        assert_eq!(out.len(), 99);
+        assert_eq!(out[0], 0.0);
+        assert_eq!(out[1], 1.0);
+    }
+
+    #[test]
+    fn resampler_downsamples_and_upsamples() {
+        let mut down = LinearResampler::new(96_000, 48_000);
+        let input: Vec<f32> = (0..1000).map(|i| i as f32).collect();
+        let mut out = Vec::new();
+        down.process_block(&input, &mut out);
+        assert!(
+            (out.len() as isize - 500).unsigned_abs() <= 2,
+            "len={}",
+            out.len()
+        );
+
+        let mut up = LinearResampler::new(24_000, 48_000);
+        let input: Vec<f32> = (0..1000).map(|i| i as f32).collect();
+        let mut out = Vec::new();
+        up.process_block(&input, &mut out);
+        assert!(
+            (out.len() as isize - 2000).unsigned_abs() <= 2,
+            "len={}",
+            out.len()
+        );
+    }
+
+    #[test]
+    fn shared_audio_stats_reset() {
+        let shared = SharedAudio::default();
+        shared.monitor.store(true, Ordering::Relaxed);
+        shared.input_dev_us.store(12_000, Ordering::Relaxed);
+        shared.output_dev_us.store(8_500, Ordering::Relaxed);
+        assert_eq!(shared.input_device_latency_ms(), Some(12.0));
+        shared.reset_stats();
+        assert!(shared.latency_ms().is_none());
+        assert!(shared.input_device_latency_ms().is_none());
+        assert!(shared.output_device_latency_ms().is_none());
+        assert_eq!(shared.xruns(), 0);
+        assert_eq!(shared.processed_blocks(), 0);
+        assert!(shared.monitor.load(Ordering::Relaxed));
+    }
+}
