@@ -1,6 +1,6 @@
 # Third-Party Notices — VoiceChanger
 
-Last updated: 2026-12-27 · version **0.7.0-beta.3**
+Last updated: 2026-12-27 · version **0.7.0-beta.4**
 
 VoiceChanger is distributed under the **MIT license** (see [`LICENSE`](LICENSE), © 2026 CowJuice69). This document collects the third-party notices required or recommended by the licenses of the components used by the application: what is embedded in the executable, what is used or downloaded at runtime, and what exists only in the development environment. Names and trademarks mentioned belong to their respective owners.
 
@@ -75,7 +75,7 @@ No AI model is embedded in the executable. When you click "Download base models"
 ## 5. Rust libraries in the executable
 
 - **Scope:** 310 third-party crates reached through normal runtime dependencies for `x86_64-pc-windows-msvc` (`cargo tree -p vc-app --target x86_64-pc-windows-msvc -e normal`), listed in §5.2, plus the 8 internal workspace crates (`vc-*`, this project's MIT license).
-- **Licenses:** as declared in each crate's `Cargo.toml` `license` field for the `Cargo.lock` versions (0.7.0-beta.3), listed below. Where `OR` or `/` appears, the crate is offered under any of the listed licenses; where `AND` appears, all apply. **220 of the 310 crates** use the MIT/Apache-2.0 dual choice (189 as `MIT OR Apache-2.0`, 31 as `Apache-2.0 OR MIT`). The rest include MIT (18 crates), Apache-2.0 (11 crates, e.g. `cpal`, `winit`, `accesskit_winit`), Unicode-3.0 (`icu_*`, `zerovec` etc.), ISC, BSD-2/3-Clause, Zlib, Unlicense (e.g. `byteorder`, `memchr`), BSL-1.0 (`clipboard-win`, `error-code`), CDLA-Permissive-2.0 (`webpki-roots`) and other permissive licenses listed in §5.2. One crate offers the choice `Apache-2.0 OR GPL-2.0-only` (`self_cell`), for which Apache-2.0 applies. No copyleft obligation applies to the executable.
+- **Licenses:** as declared in each crate's `Cargo.toml` `license` field for the `Cargo.lock` versions (0.7.0-beta.4), listed below. Where `OR` or `/` appears, the crate is offered under any of the listed licenses; where `AND` appears, all apply. **220 of the 310 crates** use the MIT/Apache-2.0 dual choice (189 as `MIT OR Apache-2.0`, 31 as `Apache-2.0 OR MIT`). The rest include MIT (18 crates), Apache-2.0 (11 crates, e.g. `cpal`, `winit`, `accesskit_winit`), Unicode-3.0 (`icu_*`, `zerovec` etc.), ISC, BSD-2/3-Clause, Zlib, Unlicense (e.g. `byteorder`, `memchr`), BSL-1.0 (`clipboard-win`, `error-code`), CDLA-Permissive-2.0 (`webpki-roots`) and other permissive licenses listed in §5.2. One crate offers the choice `Apache-2.0 OR GPL-2.0-only` (`self_cell`), for which Apache-2.0 applies. No copyleft obligation applies to the executable.
 - **Full texts:** each crate is published on https://crates.io with its own `LICENSE` file; the sources are in the Cargo cache (`%USERPROFILE%\.cargo\registry\src\`). The standard license texts are reproduced in [§7](#7-license-texts-and-copyright-notices); the per-crate license texts and copyright notices (572 third-party crates from `Cargo.lock`, including build, proc-macro and dev dependencies) are in [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md), generated with `cargo about`.
 
 ### 5.1 Main direct dependencies
@@ -427,7 +427,7 @@ No AI model is embedded in the executable. When you click "Download base models"
 
 ### 6.1 Optional converter pack (downloaded on demand, not part of the executable)
 
-The **Converter** tab can turn RVC v2 `.pth` models into ONNX. That needs Python and PyTorch, which are not shipped in `voicechanger.exe`: on first use the app downloads the optional **converter pack** (`VoiceChanger-Converter-Pack-0.7.0-beta.3-windows-x64.zip`, ~212 MB, pinned size + SHA-256) from the GitHub release into `%APPDATA%\VoiceChanger\converter\`. The pack is a separate download with its own `THIRD_PARTY_NOTICES.txt` and license files; it contains:
+The **Converter** tab can turn RVC v2 `.pth` models into ONNX. That needs Python and PyTorch, which are not shipped in `voicechanger.exe`: on first use the app downloads the optional **converter pack** (`VoiceChanger-Converter-Pack-0.7.0-beta.4-windows-x64.zip`, ~212 MB, pinned size + SHA-256) from the GitHub release into `%APPDATA%\VoiceChanger\converter\`. The pack is a separate download with its own `THIRD_PARTY_NOTICES.txt` and license files; it contains:
 
 - **Python 3.14.2 embeddable** (python.org) — Python Software Foundation License Version 2 (`python/LICENSE.txt`).
 - **RVC exporter modules** (`infer/lib/infer_pack/*.py`, vendored in `tools/converter/` from RVC-Project/Retrieval-based-Voice-Conversion-WebUI, branch 20240604) — MIT (see `tools/converter/RVC_LICENSE.txt`).
