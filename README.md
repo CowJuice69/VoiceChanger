@@ -47,11 +47,12 @@ In **Step 2**, below **"Use as a microphone in Discord, OBS or games"**, click *
 
 1. In **Real voice (AI)**, click **Download base models (~740 MB)** (one time, SHA-256 verified).
 2. Open the **Converter** tab and add a voice:
-   - **`.pth` model (RVC WebUI / Applio — RVC v2 with f0, 40 or 48 kHz):** choose the file (or drag & drop it onto the window). The first time, the app downloads the **converter pack** (~212 MB: embedded Python + PyTorch CPU + the RVC exporter, SHA-256 verified), converts the model to ONNX and installs it for you. `.index` files are not needed. If you cancel the download or the connection drops, the partial file is kept and the button becomes **Resume converter pack download** — nothing is downloaded twice.
-   - **`.onnx` generator:** choose it, pick 40 or 48 kHz and install — no converter pack needed.
+   - **`.pth` model (RVC WebUI / Applio — RVC v2 with f0, 40 or 48 kHz):** choose the file (or drag & drop it onto the window). The first time, the app downloads the **converter pack** (~212 MB: embedded Python + PyTorch CPU + the RVC exporter, SHA-256 verified), converts the model to ONNX and installs it for you. If a FAISS `.index` file sits next to the model, it is copied into the new voice folder and used for retrieval automatically (see step 4). If you cancel the download or the connection drops, the partial file is kept and the button becomes **Resume converter pack download** — nothing is downloaded twice.
+   - **`.onnx` generator:** choose it, pick 40 or 48 kHz and install — no converter pack needed. A `.index` file next to the `.onnx` is copied too.
    You can also put a folder with `rvc.json` + the generator `.onnx` in `%APPDATA%\VoiceChanger\models\rvc\<name>\` yourself and click **Refresh** in the voice selector. Use only your own voice or voices you are allowed to use.
 3. Keep **Processing block** at **300 ms (recommended)** — or press **Minimum latency** for the faster, lower-quality 100 ms mode. **Noise suppression (RNNoise)** is on by default: it removes background noise from the microphone before the AI voice (checkbox under the Processing block; 48 kHz only, other capture rates bypass it).
-4. Click **Turn On VoiceChanger**. The first load takes ~5–8 s; the green strip shows **AI voice active** with live statistics. If the AI can't keep up, the app falls back to the effects by itself and tells you why.
+4. If the voice has a FAISS `.index` file (retrieval), an **Index retrieval (FAISS)** slider appears under the processing options — **75 %** is the RVC default, **0 %** turns retrieval off. It blends each ContentVec frame with its 8 nearest neighbours from the `.index` before the generator; changes apply live from the next block.
+5. Click **Turn On VoiceChanger**. The first load takes ~5–8 s; the green strip shows **AI voice active** with live statistics. If the AI can't keep up, the app falls back to the effects by itself and tells you why.
 
 Example `rvc.json` (`license` and `consent` are mandatory):
 
@@ -93,6 +94,7 @@ Example `rvc.json` (`license` and `consent` are mandatory):
 - **Where are my settings, voices and recordings?** In `%APPDATA%\VoiceChanger\` (`settings.json`, `presets.json`, `models\`, `recordings\`). Nothing is sent to any server.
 - **Does it keep working when the window is hidden?** Yes — audio runs on its own threads; closing the window hides the app in the tray, and the `Ctrl+Alt+1…8` / `Ctrl+Alt+V` / `Ctrl+Alt+M` hotkeys work from any app, including fullscreen games.
 - **Which voices can I use?** Only your own voice or voices with permission — `rvc.json` must declare `license` and `consent`.
+- **Are `.index` files supported?** Yes — if a FAISS `.index` file (RVC retrieval index) is in the voice folder (or next to the model when you install it), VoiceChanger reads it in pure Rust and blends the retrieved target-voice features before the generator. The **Index retrieval (FAISS)** slider controls the blend (default 75 %). A voice without an `.index` still works normally.
 - **Why does Windows warn about the app?** It is not code-signed. The source is open (MIT) and you can inspect or build it.
 
 ## 👩‍💻 For developers
@@ -101,13 +103,13 @@ Built with **Rust** (egui/eframe UI, cpal audio, ONNX Runtime + DirectML for AI)
 
 ```powershell
 cargo run -p vc-app --release          # run the app
-cargo test -p vc-dsp -p vc-presets -p vc-audio -p vc-cable -p vc-neural -p vc-rvc -p vc-app   # 109 tests + 3 ignored network tests
+cargo test -p vc-dsp -p vc-presets -p vc-audio -p vc-cable -p vc-neural -p vc-rvc -p vc-app   # 120 tests + 3 ignored network tests
 cargo about generate --offline about.hbs -o THIRD_PARTY_LICENSES.md   # refresh crate license texts
 ```
 
 - **Architecture, pipeline details, benchmarks and limitations:** [`docs/TECHNICAL.md`](docs/TECHNICAL.md)
 - **Third-party notices:** [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) (components, font licenses, license texts) and [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md) (generated per-crate texts and copyright notices)
-- **Crates:** `vc-dsp` (effects DSP) · `vc-presets` · `vc-audio` (cpal engine, WAV recording, mic test) · `vc-cable` (VB-Cable integration) · `vc-ort` (ONNX Runtime/DirectML) · `vc-neural` (streaming worker, fallback) · `vc-rvc` (RVC pipeline + streaming) · `vc-app` (UI, tray icon, i18n)
+- **Crates:** `vc-dsp` (effects DSP) · `vc-presets` · `vc-audio` (cpal engine, WAV recording, mic test) · `vc-cable` (VB-Cable integration) · `vc-ort` (ONNX Runtime/DirectML) · `vc-neural` (streaming worker, fallback) · `vc-rvc` (RVC pipeline, FAISS retrieval, resampler, streaming) · `vc-app` (UI, tray icon, i18n)
 - **Installer:** `installer/` (Inno Setup 6; built and silently tested by the release workflow) · **winget manifests:** `packaging/winget/`
 
 ## ❤️ Support

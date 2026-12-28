@@ -327,6 +327,7 @@ pub fn manifest_from_meta(
         speaker_id: 0,
         f0: true,
         generator_file: "generator.onnx".to_string(),
+        index_file: None,
     };
     manifest.validate().map_err(|err| err.to_string())?;
     Ok(manifest)
@@ -356,9 +357,16 @@ pub fn manifest_for_onnx(
         speaker_id: 0,
         f0: true,
         generator_file: "generator.onnx".to_string(),
+        index_file: None,
     };
     manifest.validate().map_err(|err| err.to_string())?;
     Ok(manifest)
+}
+
+/// Finds a FAISS `.index` file next to a model file (an `.index` in the same
+/// folder, `added_*` preferred) so it can be installed with the voice.
+pub fn find_sibling_index(model_path: &Path) -> Option<PathBuf> {
+    vc_rvc::find_index_in_dir(model_path.parent()?)
 }
 
 /// Turns a display name into a safe folder id (`egirl`, `minha-voz`, ...).
@@ -399,15 +407,26 @@ pub fn slugify(name: &str) -> String {
 }
 
 /// Installs a voice pack under `<models_root>/rvc/<id>/` (`generator.onnx` +
-/// `rvc.json`) and returns the new folder id. Existing voices are never
-/// overwritten: a `-2`, `-3`, ... suffix is added when the id is taken.
+/// `rvc.json`, plus the optional FAISS `.index` copied as `index_source`) and
+/// returns the new folder id. Existing voices are never overwritten: a `-2`,
+/// `-3`, ... suffix is added when the id is taken.
 pub fn install_voice(
     models_root: &Path,
     name: &str,
     onnx_source: &Path,
     manifest: &vc_rvc::RvcManifest,
+    index_source: Option<&Path>,
 ) -> Result<String, String> {
     manifest.validate().map_err(|err| err.to_string())?;
+    let index_name = match index_source {
+        Some(path) => Some(
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .ok_or_else(|| "invalid FAISS index file name".to_string())?
+                .to_string(),
+        ),
+        None => None,
+    };
     let rvc_dir = models_root.join(vc_rvc::RVC_DIR);
     fs::create_dir_all(&rvc_dir)
         .map_err(|err| format!("could not create {}: {err}", rvc_dir.display()))?;
@@ -426,12 +445,18 @@ pub fn install_voice(
             .map_err(|err| format!("could not copy the ONNX model into the voice folder: {err}"))?;
         let stored = vc_rvc::RvcManifest {
             generator_file: "generator.onnx".to_string(),
+            index_file: index_name.clone(),
             ..manifest.clone()
         };
+        stored.validate().map_err(|err| err.to_string())?;
         let json = serde_json::to_string_pretty(&stored)
             .map_err(|err| format!("could not serialize rvc.json: {err}"))?;
         fs::write(dir.join(vc_rvc::RVC_MANIFEST_FILE), json)
             .map_err(|err| format!("could not write rvc.json: {err}"))?;
+        if let (Some(index_path), Some(index_name)) = (index_source, index_name.as_deref()) {
+            fs::copy(index_path, dir.join(index_name))
+                .map_err(|err| format!("could not copy the FAISS index into the voice folder: {err}"))?;
+        }
         Ok(())
     })();
     if let Err(err) = result {
@@ -510,18 +535,37 @@ mod tests {
         fs::write(&fake_onnx, b"onnx-bytes").unwrap();
         let manifest = manifest_for_onnx("My Voice!", "MIT", "own voice", 48000).unwrap();
 
-        let id = install_voice(&root, "My Voice!", &fake_onnx, &manifest).unwrap();
+        let id = install_voice(&root, "My Voice!", &fake_onnx, &manifest, None).unwrap();
         assert_eq!(id, "my-voice");
         let dir = root.join("rvc").join(&id);
         assert_eq!(fs::read(dir.join("generator.onnx")).unwrap(), b"onnx-bytes");
         let stored = vc_rvc::RvcManifest::load(&dir).unwrap();
         assert_eq!(stored.name, "My Voice!");
         assert_eq!(stored.sample_rate, 48000);
+        assert_eq!(stored.index_file, None);
 
-        // A second voice with the same name gets a suffix instead of overwriting.
-        let id2 = install_voice(&root, "My Voice!", &fake_onnx, &manifest).unwrap();
+        // A sibling .index can be installed with the voice.
+        let index_src = src_dir.join("added_IVF4_Flat_nprobe_1_my_voice.index");
+        fs::write(&index_src, b"index-bytes").unwrap();
+        assert_eq!(
+            find_sibling_index(&fake_onnx).unwrap().file_name().unwrap(),
+            "added_IVF4_Flat_nprobe_1_my_voice.index"
+        );
+        let id2 =
+            install_voice(&root, "My Voice!", &fake_onnx, &manifest, Some(&index_src)).unwrap();
         assert_eq!(id2, "my-voice-2");
-        assert!(root.join("rvc").join("my-voice-2").join("rvc.json").is_file());
+        let dir2 = root.join("rvc").join("my-voice-2");
+        assert_eq!(fs::read(dir2.join("added_IVF4_Flat_nprobe_1_my_voice.index")).unwrap(), b"index-bytes");
+        let stored2 = vc_rvc::RvcManifest::load(&dir2).unwrap();
+        assert_eq!(
+            stored2.index_file.as_deref(),
+            Some("added_IVF4_Flat_nprobe_1_my_voice.index")
+        );
+
+        // A third voice with the same name gets another suffix instead of overwriting.
+        let id3 = install_voice(&root, "My Voice!", &fake_onnx, &manifest, None).unwrap();
+        assert_eq!(id3, "my-voice-3");
+        assert!(root.join("rvc").join("my-voice-3").join("rvc.json").is_file());
 
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&src_dir);

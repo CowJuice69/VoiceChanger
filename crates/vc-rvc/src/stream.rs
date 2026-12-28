@@ -57,6 +57,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use vc_neural::{NeuralError, NeuralStats, NeuralStream};
 use vc_ort::Backend;
 
+use crate::faiss::DEFAULT_INDEX_RATE;
 use crate::{RvcError, RvcManifest, RvcPipeline};
 
 /// Default chunk duration for the real-time RVC stage (milliseconds).
@@ -358,6 +359,10 @@ pub struct RvcStreamOptions {
     /// Chunk duration in milliseconds (clamped to 100..=2000). The streaming
     /// latency is at least this value + cushion + lookahead + inference time.
     pub chunk_ms: u32,
+    /// Retrieval blend for the optional FAISS `.index` (`0.0` disables it,
+    /// `1.0` replaces every ContentVec frame with the retrieved neighbours).
+    /// Ignored when the voice folder has no index.
+    pub index_rate: f32,
 }
 
 impl RvcStreamOptions {
@@ -367,6 +372,7 @@ impl RvcStreamOptions {
             shared_dir,
             transpose_semitones: 0.0,
             chunk_ms: DEFAULT_CHUNK_MS,
+            index_rate: DEFAULT_INDEX_RATE,
         }
     }
 }
@@ -382,7 +388,7 @@ impl RvcStreamOptions {
 pub fn spawn_rvc_stream(
     options: &RvcStreamOptions,
     engine_rate: u32,
-) -> Result<(NeuralStream, TransposeHandle), RvcError> {
+) -> Result<(NeuralStream, TransposeHandle, IndexRateHandle), RvcError> {
     if engine_rate < 8_000 {
         return Err(RvcError::new(format!(
             "capture rate {engine_rate} Hz is not supported by RVC"
@@ -405,6 +411,10 @@ pub fn spawn_rvc_stream(
     // moving the pitch slider never restarts the engine.
     let transpose = transpose_handle(options.transpose_semitones);
     let worker_transpose = Arc::clone(&transpose);
+    // Live-adjustable retrieval blend: `0.0` disables the FAISS index.
+    let index_rate_handle = index_rate_handle(options.index_rate);
+    let worker_index_rate = Arc::clone(&index_rate_handle);
+    pipeline.set_index_rate(options.index_rate);
 
     // Warm-up: DirectML compiles kernels/allocates buffers on the first real
     // inference of each session (measured seconds for the first call). Doing
@@ -418,6 +428,7 @@ pub fn spawn_rvc_stream(
     let mut processor = StreamProcessor::new(plan);
     let processor = move |frame: &mut [f32], _stats: &NeuralStats| -> Result<(), NeuralError> {
         let transpose = f32::from_bits(worker_transpose.load(Ordering::Relaxed));
+        pipeline.set_index_rate(f32::from_bits(worker_index_rate.load(Ordering::Relaxed)));
         processor
             .process(frame, |window| {
                 if is_silent_window(window) {
@@ -446,7 +457,7 @@ pub fn spawn_rvc_stream(
     // The overlap lookahead adds latency that is not part of the chunk or the
     // cushion; report it so UI/probe estimates include it.
     stream.set_extra_latency_ms(plan.lookahead_ms(engine_rate));
-    Ok((stream, transpose))
+    Ok((stream, transpose, index_rate_handle))
 }
 
 /// Shared, live-adjustable RVC pitch transposition (`f0_up_key` in semitones),
@@ -479,6 +490,34 @@ fn clamp_transpose(transpose_semitones: f32) -> f32 {
     }
 }
 
+/// Shared, live-adjustable RVC retrieval blend (FAISS `.index` `index_rate`),
+/// stored as the bits of an `f32`. The streaming worker reads it once per
+/// chunk, so UI changes apply from the next chunk without reloading models.
+pub type IndexRateHandle = Arc<AtomicU32>;
+
+/// Creates an [`IndexRateHandle`] (finite values clamped to `0..=1`).
+pub fn index_rate_handle(index_rate: f32) -> IndexRateHandle {
+    Arc::new(AtomicU32::new(clamp_index_rate(index_rate).to_bits()))
+}
+
+/// Updates an [`IndexRateHandle`]; the worker picks it up on its next chunk.
+pub fn set_index_rate(handle: &IndexRateHandle, index_rate: f32) {
+    handle.store(clamp_index_rate(index_rate).to_bits(), Ordering::Relaxed);
+}
+
+/// Current retrieval blend stored in an [`IndexRateHandle`].
+pub fn index_rate(handle: &IndexRateHandle) -> f32 {
+    f32::from_bits(handle.load(Ordering::Relaxed))
+}
+
+fn clamp_index_rate(index_rate: f32) -> f32 {
+    if index_rate.is_finite() {
+        index_rate.clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -494,6 +533,19 @@ mod tests {
         let options = RvcStreamOptions::new(PathBuf::from("modelo"), PathBuf::from("base"));
         assert_eq!(options.chunk_ms, 300);
         assert_eq!(options.transpose_semitones, 0.0);
+        assert_eq!(options.index_rate, crate::DEFAULT_INDEX_RATE);
+    }
+
+    #[test]
+    fn index_rate_handle_clamps_and_updates() {
+        let handle = index_rate_handle(0.5);
+        assert!((index_rate(&handle) - 0.5).abs() < 1e-6);
+        set_index_rate(&handle, 2.0);
+        assert_eq!(index_rate(&handle), 1.0);
+        set_index_rate(&handle, -1.0);
+        assert_eq!(index_rate(&handle), 0.0);
+        set_index_rate(&handle, f32::NAN);
+        assert_eq!(index_rate(&handle), 0.0);
     }
 
     #[test]

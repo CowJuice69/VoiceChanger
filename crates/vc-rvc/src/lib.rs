@@ -19,6 +19,7 @@
 
 pub mod download;
 pub mod dsp;
+pub mod faiss;
 pub mod pipeline;
 pub mod stream;
 
@@ -28,14 +29,16 @@ pub use download::{
     BASE_FILES, BaseFileStatus, base_model_status, base_models_ready, download_verified,
     download_verified_with, ensure_base_models, part_path, sha256_file, verify_file,
 };
+pub use faiss::{DEFAULT_INDEX_RATE, FaissIndex, find_index_in_dir, resolve_index_path};
 pub use pipeline::{
     RvcManifest, RvcModelEntry, RvcPipeline, RvcStageTimes, discover_rvc_models, find_rvc_model,
 };
 pub use stream::{
-    CONTEXT_MS, DEFAULT_CHUNK_MS, MAX_CHUNK_MS, MAX_LOOKAHEAD_MS, MIN_CHUNK_MS, MIN_LOOKAHEAD_MS,
-    PREFILL_CUSHION_MS, RvcStreamOptions, SILENCE_RMS, SOLA_SEARCH_MS, StreamPlan, StreamProcessor,
-    TransposeHandle, best_alignment, is_silent_window, set_transpose, spawn_rvc_stream,
-    stream_plan, transpose, transpose_handle,
+    CONTEXT_MS, DEFAULT_CHUNK_MS, IndexRateHandle, MAX_CHUNK_MS, MAX_LOOKAHEAD_MS, MIN_CHUNK_MS,
+    MIN_LOOKAHEAD_MS, PREFILL_CUSHION_MS, RvcStreamOptions, SILENCE_RMS, SOLA_SEARCH_MS, StreamPlan,
+    StreamProcessor, TransposeHandle, best_alignment, index_rate, index_rate_handle,
+    is_silent_window, set_index_rate, set_transpose, spawn_rvc_stream, stream_plan, transpose,
+    transpose_handle,
 };
 
 /// Folder (under `<models_root>/rvc/`) containing one `<id>/` folder per voice.

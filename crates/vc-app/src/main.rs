@@ -336,6 +336,8 @@ struct VoiceChangerApp {
     rvc_selected: Option<String>,
     rvc_transpose: f32,
     rvc_chunk_ms: Option<u32>,
+    /// FAISS retrieval blend for RVC voices with an `.index` (0..=1).
+    rvc_index_rate: f32,
     rvc_notice: Option<String>,
     /// Whether the voice dropdown is expanded (inline list under the field).
     voice_menu_open: bool,
@@ -436,6 +438,11 @@ impl VoiceChangerApp {
         let rvc_chunk_ms = settings
             .rvc_chunk_ms
             .map(|ms| ms.clamp(vc_rvc::MIN_CHUNK_MS, vc_rvc::MAX_CHUNK_MS));
+        let rvc_index_rate = settings
+            .rvc_index_rate
+            .filter(|rate| rate.is_finite())
+            .unwrap_or(vc_rvc::DEFAULT_INDEX_RATE)
+            .clamp(0.0, 1.0);
         let mut rvc_notice = None;
         let mut rvc_selected = settings.rvc_model.clone();
         if let Some(selected) = rvc_selected.clone()
@@ -543,6 +550,7 @@ impl VoiceChangerApp {
             rvc_selected,
             rvc_transpose,
             rvc_chunk_ms,
+            rvc_index_rate,
             rvc_notice,
             voice_menu_open: false,
             block_menu_open: false,
@@ -604,6 +612,7 @@ impl VoiceChangerApp {
             rvc_model: self.rvc_selected.clone(),
             rvc_transpose: self.rvc_transpose,
             rvc_chunk_ms: self.rvc_chunk_ms,
+            rvc_index_rate: Some(self.rvc_index_rate),
             language: Some(self.lang.code().to_string()),
             noise_suppression: Some(self.noise_suppression),
             close_to_tray: Some(self.close_to_tray),
@@ -1078,6 +1087,7 @@ impl VoiceChangerApp {
                     shared_dir: self.models_root.join(vc_rvc::BASE_DIR),
                     transpose_semitones: self.rvc_transpose,
                     chunk_ms: self.rvc_chunk_ms.unwrap_or(vc_rvc::DEFAULT_CHUNK_MS),
+                    index_rate: self.rvc_index_rate,
                 });
             (None, rvc)
         } else {
@@ -1679,9 +1689,16 @@ impl VoiceChangerApp {
                     let onnx = tmp.join("generator.onnx");
                     let meta_path = tmp.join("meta.json");
                     let meta = converter::convert_pth(&data_dir, &pth, &onnx, &meta_path)?;
+                    let index = converter::find_sibling_index(&pth);
                     let manifest =
                         converter::manifest_from_meta(&name, &license, &consent, &meta)?;
-                    let id = converter::install_voice(&models_root, &name, &onnx, &manifest)?;
+                    let id = converter::install_voice(
+                        &models_root,
+                        &name,
+                        &onnx,
+                        &manifest,
+                        index.as_deref(),
+                    )?;
                     let _ = std::fs::remove_dir_all(&tmp);
                     Ok(ConvertedVoice { id, name })
                 })();
@@ -1718,7 +1735,14 @@ impl VoiceChangerApp {
                     return;
                 }
             };
-        match converter::install_voice(&self.models_root, &name, &onnx, &manifest) {
+        let index = converter::find_sibling_index(&onnx);
+        match converter::install_voice(
+            &self.models_root,
+            &name,
+            &onnx,
+            &manifest,
+            index.as_deref(),
+        ) {
             Ok(id) => {
                 self.conv.error = None;
                 self.conv.file = None;
@@ -2702,6 +2726,7 @@ impl VoiceChangerApp {
             return;
         };
         let manifest = voice.manifest.clone();
+        let index_path = vc_rvc::resolve_index_path(&voice.dir, &manifest);
 
         ui_kit::divider(ui);
 
@@ -2952,6 +2977,55 @@ impl VoiceChangerApp {
                 .store(noise_suppression, Ordering::Relaxed);
             self.mark_dirty();
         }
+        // Optional FAISS retrieval index shipped with the voice (or detected
+        // automatically): blend amount applied to ContentVec features.
+        if let Some(index_path) = &index_path {
+            ui.add_space(2.0);
+            let mut index_changed = false;
+            ui.horizontal(|ui| {
+                ui_kit::micro_label(
+                    ui,
+                    lt!(l, "INDEX RETRIEVAL (FAISS)", "RETRIEVAL DO ÍNDICE (FAISS)"),
+                );
+                ui.add_space(6.0);
+                ui.spacing_mut().slider_width = 150.0;
+                let response = ui
+                    .add(
+                        egui::Slider::new(&mut self.rvc_index_rate, 0.0..=1.0)
+                            .show_value(false)
+                            .step_by(0.05),
+                    )
+                    .on_hover_text(lt!(
+                        l,
+                        "How much of each ContentVec frame is blended with its 8 nearest neighbours in the voice's .index file. 0% turns retrieval off; 75% is the RVC default. Applies from the next block.",
+                        "Quanto de cada quadro ContentVec é misturado com os 8 vizinhos mais próximos no ficheiro .index da voz. 0% desliga o retrieval; 75% é o padrão do RVC. Aplica-se a partir do próximo bloco."
+                    ));
+                if response.changed() {
+                    index_changed = true;
+                }
+                ui_kit::value_pill(ui, &format!("{:.0}%", self.rvc_index_rate * 100.0));
+            });
+            if index_changed {
+                self.mark_dirty();
+                if let Some(engine) = &self.engine {
+                    engine.set_rvc_index_rate(self.rvc_index_rate);
+                } else if self.engine_start_rx.is_some() && self.engine_starting_ai {
+                    self.restart_engine_if_running();
+                }
+            }
+            let name = index_path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("voice.index");
+            ui_kit::hint_text(
+                ui,
+                &lf!(
+                    l,
+                    "FAISS index: {name} — blends retrieved target-voice features before the generator.",
+                    "Índice FAISS: {name} — mistura features da voz alvo antes do gerador."
+                ),
+            );
+        }
         if estimate_dsp_latency_ms(48_000.0, &self.params) > 0.5 {
             ui_kit::hint_text(
                 ui,
@@ -3096,6 +3170,18 @@ impl VoiceChangerApp {
             );
             let folder = voice.dir.display().to_string();
             ui_kit::hint_text(ui, &lf!(l, "Folder: {folder}", "Pasta: {folder}"));
+            if let Some(index_path) = &index_path {
+                let index_name = index_path.display().to_string();
+                let rate = self.rvc_index_rate * 100.0;
+                ui_kit::hint_text(
+                    ui,
+                    &lf!(
+                        l,
+                        "FAISS retrieval index: {index_name} (blend {rate:.0}%)",
+                        "Índice de retrieval FAISS: {index_name} (mistura {rate:.0}%)"
+                    ),
+                );
+            }
         });
         if let Some(notice) = &self.rvc_notice {
             ui.add_space(4.0);

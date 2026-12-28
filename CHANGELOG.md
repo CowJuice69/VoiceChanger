@@ -4,6 +4,13 @@ All notable changes of VoiceChanger. Detailed release notes for every version
 live in [`docs/releases/`](docs/releases/) (the same text published on GitHub
 Releases).
 
+## v0.8.0-beta.2 — 2026-12-28
+
+- **FAISS `.index` retrieval** (`vc-rvc/src/faiss.rs`, pure Rust, no FAISS dependency): reads RVC `IndexIVFFlat` (L2 — modern `IwFl` and legacy) and `IndexFlatL2` files, blends each ContentVec frame with its 8 nearest neighbours (`weight = 1/distance²`, default `index_rate` 0.75) before the generator, auto-detects `*.index` in the voice folder (`added_*` preferred) or `index_file` in `rvc.json`; live **Index retrieval (FAISS)** slider (0–100 %, persisted as `rvc_index_rate`); Converter copies a sibling `.index` when installing a voice. Verified against FAISS 1.16.1 fixtures; feature-level evaluation 79.4 → 12.4 mean distance at 75 %.
+- **Kaiser-sinc resampler** in `vc-rvc` (β=10, 48-tap half-width scaled when downsampling, cutoff 0.94×Nyquist): 48→16 kHz passband 6.8 kHz −4.0 dB → −0.05 dB and 9 kHz alias −25.6 dB → −111 dB; 40→48 kHz 10 kHz droop −1.8 dB → 0.0 dB and image −20.5 dB → −138 dB.
+- **`rnd` verified** against official RVC ONNX inference (`randn(1, 192, 2F)`): no change needed; RNG distribution/determinism tests added; `RvcStageTimes.index_ms`.
+- Tests: 120 passing (+3 ignored network tests).
+
 ## v0.8.0-beta.1 — 2026-12-28
 
 - **System tray icon** (`tray-icon` 0.29 + `muda` 0.22): show window, turn VoiceChanger on/off (or cancel loading), mute/unmute output, quit; tooltip shows the state; left-click restores the window. Closing the window now **hides it to the tray and keeps the engine running** by default (`close_to_tray`, checkbox in *Advanced & diagnostics*).

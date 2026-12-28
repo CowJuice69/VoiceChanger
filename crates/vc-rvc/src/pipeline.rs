@@ -6,6 +6,7 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 
 use crate::dsp::{self, HOP_HUBERT, MelFrontend, NoiseRng, RVC_FPS, SR_16K};
+use crate::faiss::{DEFAULT_INDEX_RATE, FaissIndex, resolve_index_path};
 use crate::{BASE_CONTENTVEC_FILE, BASE_RMVPE_FILE, RVC_DIR, RVC_MANIFEST_FILE, RvcError};
 use vc_ort::{Backend, OrtInput, OrtSession};
 
@@ -18,6 +19,7 @@ const LATENT_CHANNELS: usize = 192;
 pub struct RvcStageTimes {
     pub resample_in_ms: f32,
     pub contentvec_ms: f32,
+    pub index_ms: f32,
     pub mel_ms: f32,
     pub rmvpe_ms: f32,
     pub pitch_prep_ms: f32,
@@ -49,6 +51,11 @@ pub struct RvcManifest {
     pub f0: bool,
     /// Generator ONNX file name inside the model folder (simple file name).
     pub generator_file: String,
+    /// Optional FAISS retrieval index file name inside the model folder
+    /// (plain `.index` file name). When omitted, a `*.index` file in the model
+    /// folder is detected automatically (`added_*` preferred).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index_file: Option<String>,
 }
 
 impl Default for RvcManifest {
@@ -64,6 +71,7 @@ impl Default for RvcManifest {
             speaker_id: 0,
             f0: true,
             generator_file: "generator.onnx".to_string(),
+            index_file: None,
         }
     }
 }
@@ -130,6 +138,17 @@ impl RvcManifest {
                 "generator_file must be a plain file name inside the model folder",
             ));
         }
+        if let Some(index_file) = &self.index_file
+            && (index_file.trim().is_empty()
+                || index_file.contains('/')
+                || index_file.contains('\\')
+                || index_file.contains("..")
+                || !index_file.to_ascii_lowercase().ends_with(".index"))
+        {
+            return Err(RvcError::new(
+                "index_file must be a plain .index file name inside the model folder",
+            ));
+        }
         Ok(())
     }
 }
@@ -186,6 +205,9 @@ pub struct RvcPipeline {
     generator: OrtSession,
     mel: MelFrontend,
     rng: NoiseRng,
+    /// Optional FAISS retrieval index (ContentVec-neighbour blending).
+    index: Option<FaissIndex>,
+    index_rate: f32,
 }
 
 impl RvcPipeline {
@@ -223,6 +245,34 @@ impl RvcPipeline {
         let contentvec = OrtSession::load_file(&contentvec_path, backend).map_err(map_ort)?;
         let rmvpe = OrtSession::load_file(&rmvpe_path, backend).map_err(map_ort)?;
         let generator = OrtSession::load_file(generator_path, backend).map_err(map_ort)?;
+        // Optional FAISS retrieval index next to the generator (`*.index` or
+        // `manifest.index_file`). An explicitly declared index must load;
+        // an auto-detected unsupported/corrupt file just disables retrieval.
+        let model_dir = generator_path.parent().unwrap_or_else(|| Path::new("."));
+        let mut index = None;
+        if let Some(index_path) = resolve_index_path(model_dir, &manifest) {
+            let explicit = manifest.index_file.is_some();
+            match FaissIndex::load(&index_path) {
+                Ok(loaded) if loaded.dim() == CONTENT_DIM => index = Some(loaded),
+                Ok(loaded) => {
+                    if explicit {
+                        return Err(RvcError::new(format!(
+                            "FAISS index {} has dimension {} (expected {CONTENT_DIM})",
+                            index_path.display(),
+                            loaded.dim()
+                        )));
+                    }
+                }
+                Err(err) => {
+                    if explicit {
+                        return Err(RvcError::new(format!(
+                            "could not load FAISS index {}: {err}",
+                            index_path.display()
+                        )));
+                    }
+                }
+            }
+        }
         Ok(Self {
             manifest,
             contentvec,
@@ -230,11 +280,32 @@ impl RvcPipeline {
             generator,
             mel: MelFrontend::new(),
             rng: NoiseRng::default(),
+            index,
+            index_rate: DEFAULT_INDEX_RATE,
         })
     }
 
     pub fn manifest(&self) -> &RvcManifest {
         &self.manifest
+    }
+
+    /// Number of vectors in the loaded FAISS retrieval index, if any.
+    pub fn index_vectors(&self) -> Option<usize> {
+        self.index.as_ref().map(FaissIndex::ntotal)
+    }
+
+    /// Sets the retrieval blend (`0.0` disables retrieval; clamped to `0..=1`).
+    pub fn set_index_rate(&mut self, rate: f32) {
+        self.index_rate = if rate.is_finite() {
+            rate.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+    }
+
+    /// Current retrieval blend (`0.75` by default).
+    pub fn index_rate(&self) -> f32 {
+        self.index_rate
     }
 
     /// Backend actually used by the generator (`"DirectML (GPU)"` or
@@ -292,7 +363,7 @@ impl RvcPipeline {
 
         // 1) ContentVec features: source [1,1,n] -> embed [1,F,768].
         let contentvec_start = Instant::now();
-        let embed = self
+        let mut embed = self
             .contentvec
             .run(&[("source", OrtInput::f32(&[1, 1, a16.len()], a16.clone()))])
             .map_err(|err| RvcError::new(format!("ContentVec: {err}")))?
@@ -311,6 +382,19 @@ impl RvcPipeline {
             return Err(RvcError::new("ContentVec produced no frames"));
         }
         let t_frames = 2 * f_frames;
+
+        // 1b) Retrieval: blend each ContentVec frame with the 8 nearest
+        // neighbours in the optional FAISS index (official RVC pipeline order:
+        // ContentVec -> retrieval blend -> nearest ×2 interpolation).
+        if let Some(index) = &self.index
+            && self.index_rate > 0.0
+        {
+            let index_start = Instant::now();
+            index
+                .blend(&mut embed.data, f_frames, self.index_rate)
+                .map_err(|err| RvcError::new(format!("FAISS retrieval: {err}")))?;
+            times.index_ms = index_start.elapsed().as_secs_f32() * 1000.0;
+        }
 
         // Duplicate every ContentVec frame twice (torch interpolate scale 2,
         // nearest) to reach the 100 fps generator frame rate.

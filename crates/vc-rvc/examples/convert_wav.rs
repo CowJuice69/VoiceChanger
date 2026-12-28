@@ -21,6 +21,7 @@ fn main() {
     let mut input = None;
     let mut output = None;
     let mut transpose = 0.0_f32;
+    let mut index_rate: Option<f32> = None;
     let mut backend = Backend::Auto;
     let mut manifest = RvcManifest {
         name: "Voz de teste".to_string(),
@@ -44,6 +45,7 @@ fn main() {
             "--input" => input = Some(PathBuf::from(next(&mut i))),
             "--output" => output = Some(PathBuf::from(next(&mut i))),
             "--transpose" => transpose = next(&mut i).parse().unwrap_or(0.0),
+            "--index-rate" => index_rate = next(&mut i).parse().ok(),
             "--sample-rate" => {
                 manifest.sample_rate = next(&mut i).parse().unwrap_or(40_000);
                 manifest.hop_length = manifest.sample_rate as usize / 100;
@@ -65,7 +67,7 @@ fn main() {
         (generator, shared, input, output)
     else {
         eprintln!(
-            "uso: convert_wav --generator <modelo.onnx> --shared <pasta_base> --input <in.wav> --output <out.wav> [--transpose 0] [--backend auto|directml|ort-cpu] [--sample-rate 40000] [--hop 400]"
+            "uso: convert_wav --generator <modelo.onnx> --shared <pasta_base> --input <in.wav> --output <out.wav> [--transpose 0] [--index-rate 0.75] [--backend auto|directml|ort-cpu] [--sample-rate 40000] [--hop 400]"
         );
         std::process::exit(2);
     };
@@ -119,6 +121,16 @@ fn main() {
         load_start.elapsed().as_secs_f32(),
         pipeline.backend_name()
     );
+    if let Some(rate) = index_rate {
+        pipeline.set_index_rate(rate);
+    }
+    match pipeline.index_vectors() {
+        Some(vectors) => println!(
+            "índice FAISS: {vectors} vetores — index_rate {:.2}",
+            pipeline.index_rate()
+        ),
+        None => println!("índice FAISS: nenhum (a pasta do modelo não tem .index)"),
+    }
 
     let start = Instant::now();
     let converted = pipeline

@@ -210,6 +210,7 @@ pub struct AudioEngine {
     pub info: EngineInfo,
     neural_stats: Option<Arc<NeuralStats>>,
     rvc_transpose: Option<vc_rvc::TransposeHandle>,
+    rvc_index_rate: Option<vc_rvc::IndexRateHandle>,
 }
 
 impl AudioEngine {
@@ -226,6 +227,15 @@ impl AudioEngine {
             vc_rvc::set_transpose(handle, semitones);
         }
     }
+
+    /// Updates the FAISS retrieval blend (`index_rate`, 0 disables retrieval)
+    /// live: the worker applies it from the next chunk. No-op when the engine
+    /// is not running an RVC voice (or the voice has no index).
+    pub fn set_rvc_index_rate(&self, index_rate: f32) {
+        if let Some(handle) = &self.rvc_index_rate {
+            vc_rvc::set_index_rate(handle, index_rate);
+        }
+    }
 }
 
 /// Options for the real-time RVC voice stage.
@@ -239,6 +249,8 @@ pub struct RvcEngineOptions {
     pub transpose_semitones: f32,
     /// Chunk duration in milliseconds (streaming latency floor).
     pub chunk_ms: u32,
+    /// FAISS retrieval blend for the optional `.index` (0 disables it).
+    pub index_rate: f32,
 }
 
 /// Options for opening the audio engine.
@@ -374,16 +386,19 @@ impl AudioEngine {
         // caller can show.
         let mut neural_warning = None;
         let mut rvc_transpose: Option<vc_rvc::TransposeHandle> = None;
+        let mut rvc_index_rate: Option<vc_rvc::IndexRateHandle> = None;
         let neural = if let Some(rvc) = &options.rvc {
             let stream_options = vc_rvc::RvcStreamOptions {
                 model_dir: rvc.model_dir.clone(),
                 shared_dir: rvc.shared_dir.clone(),
                 transpose_semitones: rvc.transpose_semitones,
                 chunk_ms: rvc.chunk_ms,
+                index_rate: rvc.index_rate,
             };
             match vc_rvc::spawn_rvc_stream(&stream_options, input_config.sample_rate) {
-                Ok((stream, transpose)) => {
+                Ok((stream, transpose, index_rate)) => {
                     rvc_transpose = Some(transpose);
+                    rvc_index_rate = Some(index_rate);
                     Some(stream)
                 }
                 Err(err) => {
@@ -472,6 +487,7 @@ impl AudioEngine {
             info,
             neural_stats,
             rvc_transpose,
+            rvc_index_rate,
         })
     }
 }

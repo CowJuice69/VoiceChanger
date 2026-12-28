@@ -209,6 +209,9 @@ pub struct AppSettings {
     pub rvc_transpose: f32,
     /// RVC streaming chunk duration in milliseconds (`None` = default 300 ms).
     pub rvc_chunk_ms: Option<u32>,
+    /// FAISS retrieval blend for RVC voices with a `.index` file, 0..=1
+    /// (`None` = default 0.75).
+    pub rvc_index_rate: Option<f32>,
     /// UI language code (`"en"` or `"pt"`); `None` = English.
     pub language: Option<String>,
     /// Whether RNNoise background noise suppression runs before the AI voice
@@ -436,6 +439,7 @@ mod tests {
             rvc_model: Some("woman1".to_string()),
             rvc_transpose: 3.0,
             rvc_chunk_ms: Some(500),
+            rvc_index_rate: Some(0.5),
             language: Some("pt".to_string()),
             noise_suppression: Some(false),
             close_to_tray: Some(false),
@@ -463,6 +467,7 @@ mod tests {
         assert_eq!(loaded.window_pos, Some([120.0, 80.0]));
         assert_eq!(loaded.rvc_transpose, 3.0);
         assert_eq!(loaded.rvc_chunk_ms, Some(500));
+        assert_eq!(loaded.rvc_index_rate, Some(0.5));
         assert_eq!(loaded.language.as_deref(), Some("pt"));
         assert_eq!(loaded.current.drive_db, 9.0);
 
@@ -485,6 +490,7 @@ mod tests {
         assert_eq!(loaded.window_size, None);
         assert_eq!(loaded.window_pos, None);
         assert_eq!(loaded.close_to_tray, None);
+        assert_eq!(loaded.rvc_index_rate, None);
         let _ = fs::remove_dir_all(&dir);
     }
 

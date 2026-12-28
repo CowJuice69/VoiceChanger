@@ -49,6 +49,10 @@ fn main() {
                 .get(pos + 4)
                 .and_then(|value| value.parse().ok())
                 .unwrap_or(vc_rvc::DEFAULT_CHUNK_MS),
+            index_rate: args
+                .get(pos + 5)
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(vc_rvc::DEFAULT_INDEX_RATE),
         });
 
     let models_root = std::env::temp_dir().join(format!("vc-probe-models-{}", std::process::id()));
