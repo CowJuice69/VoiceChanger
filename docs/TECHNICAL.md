@@ -79,21 +79,22 @@ generator ONNX: phone, phone_lengths, pitch, pitchf, ds, rnd → audio [1,1,2F*h
   - **Step 1 "Choose how your voice will sound"**: segmented tabs with badges (`Voice effects · fast` | `Real voice (AI) · ~0.6 s`, active tab with a green underline). In Effects: preset chips, advanced settings and "My presets" collapsed. In Real voice (AI): voice selector card (initial avatar, name + `AI` tag, metadata `RVC v2 · 40 kHz · license … · consent declared`; click opens the voice list + "Open folder"/"Refresh" inline), **Pitch (transpose)** with slider and value pill, **Processing block** field opening the blocks inline (`300 ms (recommended)`), context + SOLA tip next to the **"⚡ Minimum latency"** button, AI status strip (green "✓ AI voice active (DirectML (GPU))" with blocks/inference/failures, or amber fallback strip) and "Model technical details" collapsed.
   - **Step 2 "Choose where the sound goes"**: two radio cards with icons (headphones/microphone) — **"Listen on my headphones or speakers"** (shows the real target: explicit choice, Windows default, or the first real speaker when the default is `CABLE Input`; never the virtual cable) and **"Use as a microphone in Discord, OBS or games"** (shows "✓ VB-Cable installed" or, when missing, the disabled card with "⚠ Requires VB-Cable (free)" and the amber panel "To use it as a microphone, install VB-Cable (free) — it is required" with the guided install button). Selecting the virtual microphone shows the green "Virtual microphone ready" strip with `CABLE Output` instructions.
   - **Primary button** in a green gradient (or red "Turn Off VoiceChanger" while running) with a power icon, and a status line below: "All set · DirectML (GPU) · estimated latency ~0.56 s · AI takes ~5 s to load" (the estimate follows the chosen block; in Effects it shows the DSP latency) or, while running, "Capturing … playing on …".
-  - **Converter tab** (third tab of Step 1): choose or drag & drop a `.pth` model (RVC v2 with f0, 40 or 48 kHz) — downloads the one-time converter pack (~212 MB) if needed, converts in the background and installs the voice — or install an `.onnx` generator directly (40/48 kHz, no pack needed). New voices are selected automatically in Real voice (AI).
+  - **Noise suppression**: a checkbox under the Processing block (Real voice (AI)) toggles RNNoise (`vc_dsp::NoiseSuppressor`, 48 kHz; pass-through at other capture rates) before the neural stage; enabled by default and persisted as `noise_suppression` in `settings.json`. The DSP gate uses an RMS detector (~10 ms, ×√2 peak-equivalent) with ~-3 dB hysteresis (closes below 70 % of the threshold), and the neural output passes through a soft limiter (`vc_dsp::soft_limit`: transparent below -1 dBFS, tanh ceiling at -0.0009 dBFS).
+- **Converter tab** (third tab of Step 1): choose or drag & drop a `.pth` model (RVC v2 with f0, 40 or 48 kHz) — downloads the one-time converter pack (~212 MB) if needed, converts in the background and installs the voice — or install an `.onnx` generator directly (40/48 kHz, no pack needed). New voices are selected automatically in Real voice (AI).
 - **In-app updates**: at startup (one GitHub API request, silent) the app checks the releases and, if a newer version exists, shows an **Update available: vX (you have vY)** banner with *Release notes* / *Download and install* / *Later* (then *Restart now to update*). *Advanced & diagnostics* shows the current version and a *Check for updates* button, with the update state/errors.
 - **Footer**: **"▸ Advanced & diagnostics — devices, latency, tests"** expands a card with output device, output checkbox, measurements (`ui_meters`), neural test model, hotkeys and data folder; shortcuts highlighted on the right. Responsive layout (minimum 660×720; cards and text adapt).
   - **Language**: English by default, with an **EN | PT** toggle in the footer (Brazilian Portuguese); the choice is stored as `"language"` in `settings.json`. Built-in preset names are localized too (e.g. "Monster" / "Monstro"); notifications from lower-level components (devices, model loading) are in English.
   - States verified by screenshots: idle AI tab, voice and block menus open, Effects tab, virtual microphone selected, advanced expanded, **running with RVC** (green status, blocks converted, "Turn Off" CTA), narrow window, the **no-VB-Cable** state (amber pill, disabled microphone card and install panel) and the Portuguese toggle.
 - **VB-Cable**: detects `CABLE Input`/`CABLE Output` and also the multichannel endpoints `CABLE In 16ch`/`CABLE Out 16ch` (the canonical pair is preferred; the `16ch` endpoint is recognized as a virtual cable and is never treated as a "real speaker"), guided installation through the official VB-Audio installer (official package bundled AS IS), onboarding instructions and attribution (www.vb-cable.com, donationware, link to donate).
 - **Presets**: 9 built-in + save current settings with a name, overwrite, delete, restore defaults.
-- **Persistence** in `%APPDATA%\VoiceChanger\` (or `VOICECHANGER_DATA_DIR` if set): `presets.json`, `settings.json` (preset, parameters, monitor, output, neural model, RVC voice, transpose), `models/`.
+- **Persistence** in `%APPDATA%\VoiceChanger\` (or `VOICECHANGER_DATA_DIR` if set): `presets.json`, `settings.json` (preset, parameters, monitor, output, neural model, RVC voice, transpose, language, noise suppression), `models/`.
 - **Global hotkeys**: `Ctrl+Alt+1…8` = presets; `Ctrl+Alt+M` = toggle output.
 
 ### Layout
 
 ```
 crates/
-  vc-dsp/      pure DSP (gate, formant STFT, pitch, EQ, drive/robot, reverb) — 22 tests
+  vc-dsp/      pure DSP (RMS gate with hysteresis, RNNoise noise suppression, formant STFT, pitch, EQ, drive/robot, reverb, soft limiter) — 29 tests
   vc-presets/  JSON schema, built-in presets, persistence — 8 tests
   vc-audio/    cpal (capture/output), devices, ring buffers, latency, neural/RVC stage — 4 tests
   vc-cable/    VB-Cable: detection (incl. CABLE In/Out 16ch), bundled official package, extraction and elevated setup — 5 tests
@@ -119,7 +120,7 @@ Requires stable Rust (tested with 1.100) and the MSVC toolchain on Windows.
 cargo run -p vc-app --release
 
 # tests (unit and light integration; does not use the large models)
-# current total: 88 tests passing (3 network tests are ignored by default)
+# current total: 95 tests passing (3 network tests are ignored by default)
 cargo test -p vc-dsp -p vc-presets -p vc-audio -p vc-cable -p vc-neural -p vc-rvc -p vc-app
 
 # network test ignored by default (downloads a small file from Hugging Face and validates SHA-256)

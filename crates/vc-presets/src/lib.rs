@@ -211,6 +211,9 @@ pub struct AppSettings {
     pub rvc_chunk_ms: Option<u32>,
     /// UI language code (`"en"` or `"pt"`); `None` = English.
     pub language: Option<String>,
+    /// Whether RNNoise background noise suppression runs before the AI voice
+    /// stage (`None` = enabled by default).
+    pub noise_suppression: Option<bool>,
     /// Last parameters in use (keeps manual tweaks across restarts).
     pub current: Preset,
 }
@@ -426,6 +429,7 @@ mod tests {
             rvc_transpose: 3.0,
             rvc_chunk_ms: Some(500),
             language: Some("pt".to_string()),
+            noise_suppression: Some(false),
             current: Preset {
                 name: "Radio".to_string(),
                 drive_db: 9.0,
@@ -442,6 +446,7 @@ mod tests {
         );
         assert_eq!(loaded.neural_model.as_deref(), Some("demo"));
         assert_eq!(loaded.rvc_model.as_deref(), Some("woman1"));
+        assert_eq!(loaded.noise_suppression, Some(false));
         assert_eq!(loaded.rvc_transpose, 3.0);
         assert_eq!(loaded.rvc_chunk_ms, Some(500));
         assert_eq!(loaded.language.as_deref(), Some("pt"));

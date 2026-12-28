@@ -270,6 +270,8 @@ struct VoiceChangerApp {
     selected_preset: Option<usize>,
     params: DspParams,
     monitor: bool,
+    /// RNNoise background noise suppression before the AI voice (default on).
+    noise_suppression: bool,
     output_selected: Option<String>,
     output_devices: Vec<String>,
     input_devices: Vec<String>,
@@ -406,11 +408,15 @@ impl VoiceChangerApp {
             .or_else(|| presets.iter().position(|p| p.to_dsp() == params))
             .filter(|&index| presets[index].to_dsp() == params);
         let monitor = settings.monitor;
+        let noise_suppression = settings.noise_suppression.unwrap_or(true);
         let output_selected = settings.output_device.clone();
 
         let shared = Arc::new(SharedAudio::default());
         shared.params.store(&params);
         shared.monitor.store(monitor, Ordering::Relaxed);
+        shared
+            .noise_suppression
+            .store(noise_suppression, Ordering::Relaxed);
 
         // Register global hotkeys. Failures are non-fatal (another app may
         // already own the combination); the UI shows how many were registered.
@@ -446,6 +452,7 @@ impl VoiceChangerApp {
             selected_preset,
             params,
             monitor,
+            noise_suppression,
             output_selected,
             output_devices: Vec::new(),
             input_devices: Vec::new(),
@@ -515,6 +522,7 @@ impl VoiceChangerApp {
             rvc_transpose: self.rvc_transpose,
             rvc_chunk_ms: self.rvc_chunk_ms,
             language: Some(self.lang.code().to_string()),
+            noise_suppression: Some(self.noise_suppression),
             current: Preset::from_dsp("current", &self.params),
         };
         if let Err(err) = save_settings(&self.data_dir, &settings) {
@@ -2537,6 +2545,30 @@ impl VoiceChangerApp {
             if self.is_engine_active() {
                 self.restart_engine_if_running();
             }
+        }
+        ui.add_space(4.0);
+        let mut noise_suppression = self.noise_suppression;
+        if ui
+            .checkbox(
+                &mut noise_suppression,
+                lt!(
+                    l,
+                    "Noise suppression (RNNoise) — cuts background noise before the AI voice",
+                    "Supressão de ruído (RNNoise) — corta o ruído de fundo antes da voz IA"
+                ),
+            )
+            .on_hover_text(lt!(
+                l,
+                "Runs RNNoise (48 kHz) on the microphone signal right before the AI voice, so room and fan noise are not converted by the model. Bypassed at other capture sample rates.",
+                "Aplica RNNoise (48 kHz) ao sinal do microfone antes da voz IA, para que o ruído da sala/ventoinha não seja convertido pelo modelo. Ignorado noutras taxas de captura."
+            ))
+            .changed()
+        {
+            self.noise_suppression = noise_suppression;
+            self.shared
+                .noise_suppression
+                .store(noise_suppression, Ordering::Relaxed);
+            self.mark_dirty();
         }
         if estimate_dsp_latency_ms(48_000.0, &self.params) > 0.5 {
             ui_kit::hint_text(

@@ -11,11 +11,13 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 mod effects;
 mod formant;
+mod noise_suppress;
 
 pub use effects::{Biquad, DriveRobot, Reverb, ToneEq};
 pub use formant::{
     FormantWarper, frame_size as formant_frame_size, latency_samples as formant_latency_samples,
 };
+pub use noise_suppress::{NOISE_SUPPRESS_RATE, NoiseSuppressor};
 
 /// Window used by the delay-line pitch shifter, in milliseconds.
 pub const DEFAULT_PITCH_WINDOW_MS: f32 = 20.0;
@@ -182,6 +184,29 @@ impl AtomicDspParams {
 }
 
 /// Converts dBFS to a linear amplitude factor.
+/// Knee of the output soft limiter (-1 dBFS): samples below it pass unchanged.
+pub const SOFT_LIMIT_KNEE: f32 = 0.891_251;
+/// Absolute ceiling approached (never reached) by the soft limiter.
+pub const SOFT_LIMIT_CEILING: f32 = 0.999_9;
+
+/// Soft-knee output limiter for the neural voice stage.
+///
+/// Transparent below [`SOFT_LIMIT_KNEE`]; above it the signal saturates
+/// smoothly with `tanh` towards [`SOFT_LIMIT_CEILING`], so peaks from the RVC
+/// generator (or a following gain) can never clip hard at ±1.0.
+pub fn soft_limit(x: f32) -> f32 {
+    if !x.is_finite() {
+        return 0.0;
+    }
+    let magnitude = x.abs();
+    if magnitude <= SOFT_LIMIT_KNEE {
+        return x;
+    }
+    let span = SOFT_LIMIT_CEILING - SOFT_LIMIT_KNEE;
+    let limited = SOFT_LIMIT_KNEE + span * ((magnitude - SOFT_LIMIT_KNEE) / span).tanh();
+    limited.copysign(x)
+}
+
 pub fn db_to_lin(db: f32) -> f32 {
     10.0_f32.powf(db / 20.0)
 }
@@ -192,24 +217,49 @@ fn time_coeff(ms: f32, sample_rate: f32) -> f32 {
     (-1.0 / samples.max(1.0)).exp()
 }
 
-/// Envelope-following noise gate. Signals below the threshold are faded to
-/// silence according to the attack/release times.
+/// Envelope-following noise gate with an RMS level detector and hysteresis.
+///
+/// The input level is tracked as a smoothed mean square (about 10 ms); the
+/// gate opens when the equivalent sine peak (`sqrt(2) * rms`) reaches the
+/// threshold and only closes when it falls below 70 % of it (~ -3 dB
+/// hysteresis). Compared with a per-sample peak gate, brief noise peaks below
+/// the threshold no longer flap the gate open, while the attack/release
+/// envelope still fades the audio smoothly.
 #[derive(Clone, Debug)]
 pub struct NoiseGate {
     sample_rate: f32,
     envelope: f32,
+    /// Smoothed mean square of the input (level detector).
+    level_power: f32,
+    /// One-pole coefficient of the level detector.
+    level_coeff: f32,
+    /// Gate state with hysteresis (true = open).
+    open: bool,
 }
+
+/// Time constant of the RMS level detector (milliseconds).
+const GATE_LEVEL_MS: f32 = 10.0;
+/// Close threshold relative to the open threshold (~ -3 dB hysteresis).
+const GATE_CLOSE_RATIO: f32 = 0.7;
+/// `sqrt(2) * rms` approximates the peak of a sine at the detected level.
+const RMS_TO_PEAK: f32 = std::f32::consts::SQRT_2;
 
 impl NoiseGate {
     pub fn new(sample_rate: f32) -> Self {
+        let sample_rate = sample_rate.max(1.0);
         Self {
-            sample_rate: sample_rate.max(1.0),
+            sample_rate,
             envelope: 0.0,
+            level_power: 0.0,
+            level_coeff: time_coeff(GATE_LEVEL_MS, sample_rate),
+            open: false,
         }
     }
 
     pub fn reset(&mut self) {
         self.envelope = 0.0;
+        self.level_power = 0.0;
+        self.open = false;
     }
 
     /// Current gate opening (0 = closed, 1 = fully open).
@@ -226,7 +276,15 @@ impl NoiseGate {
         attack_coeff: f32,
         release_coeff: f32,
     ) -> f32 {
-        let target = if x.abs() >= threshold { 1.0 } else { 0.0 };
+        // Smoothed mean square -> equivalent sine peak (peak-ish level).
+        self.level_power = x * x + (self.level_power - x * x) * self.level_coeff;
+        let level = self.level_power.max(0.0).sqrt() * RMS_TO_PEAK;
+        if level >= threshold {
+            self.open = true;
+        } else if level < threshold * GATE_CLOSE_RATIO {
+            self.open = false;
+        }
+        let target = if self.open { 1.0 } else { 0.0 };
         let coeff = if target > self.envelope {
             attack_coeff
         } else {
@@ -647,5 +705,83 @@ mod tests {
         };
         let expected = 10.0 + formant_latency_samples(SR) as f32 * 1000.0 / SR;
         assert!((estimate_dsp_latency_ms(SR, &independent_formant) - expected).abs() < 0.01);
+    }
+
+    #[test]
+    fn gate_rms_detector_ignores_short_noise_spikes() {
+        let mut gate = NoiseGate::new(SR);
+        let params = DspParams {
+            gate_threshold_db: -40.0,
+            gate_attack_ms: 1.0,
+            gate_release_ms: 20.0,
+            ..Default::default()
+        };
+        // Low-level noise (RMS ~0.0035 -> peak-ish ~0.005, well below -40 dBFS)
+        // with an occasional single-sample spike above the threshold: the old
+        // per-sample gate opened on every spike, the RMS detector must not.
+        let mut peak = 0.0_f32;
+        let mut rng: u32 = 123_456_789;
+        for n in 0..4800 {
+            rng ^= rng << 13;
+            rng ^= rng >> 17;
+            rng ^= rng << 5;
+            let noise = (rng as f32 / u32::MAX as f32) * 2.0 - 1.0;
+            let mut x = noise * 0.006;
+            if n % 500 == 0 {
+                x = 0.02;
+            }
+            peak = peak.max(gate.process(x, &params).abs());
+        }
+        assert_eq!(peak, 0.0, "noise spikes must not open the gate");
+    }
+
+    #[test]
+    fn gate_hysteresis_opens_above_threshold_and_closes_below_margin() {
+        let params = DspParams {
+            gate_threshold_db: -34.0,
+            gate_attack_ms: 1.0,
+            gate_release_ms: 5.0,
+            ..Default::default()
+        };
+        let threshold = db_to_lin(params.gate_threshold_db);
+        let mut gate = NoiseGate::new(SR);
+        let run = |gate: &mut NoiseGate, amp: f32, secs: f32| {
+            let n = (secs * SR) as usize;
+            for i in 0..n {
+                let x = amp * (TAU * 220.0 * i as f32 / SR).sin();
+                gate.process(x, &params);
+            }
+        };
+        // Below the threshold: closed.
+        run(&mut gate, threshold * 0.8, 0.2);
+        assert_eq!(gate.envelope(), 0.0);
+        // Above the threshold: opens.
+        run(&mut gate, threshold * 1.3, 0.2);
+        assert!(gate.envelope() > 0.9, "gate should open: {}", gate.envelope());
+        // Between the close (70 %) and open thresholds: hysteresis keeps it open.
+        run(&mut gate, threshold * 0.85, 0.2);
+        assert!(
+            gate.envelope() > 0.9,
+            "hysteresis should keep the gate open: {}",
+            gate.envelope()
+        );
+        // Below 70 % of the threshold: closes.
+        run(&mut gate, threshold * 0.5, 0.3);
+        assert!(gate.envelope() < 0.05, "gate should close: {}", gate.envelope());
+    }
+
+    #[test]
+    fn soft_limiter_is_transparent_below_knee_and_bounded() {
+        for x in [-0.8_f32, -0.5, 0.0, 0.25, SOFT_LIMIT_KNEE] {
+            assert_eq!(soft_limit(x), x);
+        }
+        let a = soft_limit(0.95);
+        let b = soft_limit(1.5);
+        let c = soft_limit(10.0);
+        assert!(a > 0.93 && a < b && b <= c, "{a} {b} {c}");
+        assert!(c <= SOFT_LIMIT_CEILING);
+        assert!((soft_limit(-2.0) + soft_limit(2.0)).abs() < 1e-6);
+        assert_eq!(soft_limit(f32::NAN), 0.0);
+        assert!(soft_limit(f32::INFINITY).abs() <= SOFT_LIMIT_CEILING);
     }
 }

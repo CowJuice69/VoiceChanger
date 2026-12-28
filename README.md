@@ -47,7 +47,7 @@ In **Step 2**, below **"Use as a microphone in Discord, OBS or games"**, click *
    - **`.pth` model (RVC WebUI / Applio — RVC v2 with f0, 40 or 48 kHz):** choose the file (or drag & drop it onto the window). The first time, the app downloads the **converter pack** (~212 MB: embedded Python + PyTorch CPU + the RVC exporter, SHA-256 verified), converts the model to ONNX and installs it for you. `.index` files are not needed.
    - **`.onnx` generator:** choose it, pick 40 or 48 kHz and install — no converter pack needed.
    You can also put a folder with `rvc.json` + the generator `.onnx` in `%APPDATA%\VoiceChanger\models\rvc\<name>\` yourself and click **Refresh** in the voice selector. Use only your own voice or voices you are allowed to use.
-3. Keep **Processing block** at **300 ms (recommended)** — or press **Minimum latency** for the faster, lower-quality 100 ms mode.
+3. Keep **Processing block** at **300 ms (recommended)** — or press **Minimum latency** for the faster, lower-quality 100 ms mode. **Noise suppression (RNNoise)** is on by default: it removes background noise from the microphone before the AI voice (checkbox under the Processing block; 48 kHz only, other capture rates bypass it).
 4. Click **Turn On VoiceChanger**. The first load takes ~5–8 s; the green strip shows **AI voice active** with live statistics. If the AI can't keep up, the app falls back to the effects by itself and tells you why.
 
 Example `rvc.json` (`license` and `consent` are mandatory):
@@ -74,7 +74,7 @@ Example `rvc.json` (`license` and `consent` are mandatory):
 - **No sound after installing VB-Cable** — the installer often switches the Windows default output to `CABLE Input`. Set your speakers/headphones back as the **default output** and your real mic as the **default input** (Sound Settings, or `Win+R` → `mmsys.cpl`), then restart your PC. The app's *"Listen on my headphones"* mode also picks a real speaker automatically.
 - **Discord/OBS doesn't list `CABLE Output`** — restart your PC to finish the VB-Cable installation; the header should show **✓ VB-Cable installed**.
 - **AI voice sounds rough or choppy** — keep the **300 ms** block (try 400–500 ms); `100 ms` is the turbo mode and trades quality for latency. Usually the AI voice needs a bit more delay than the effects.
-- **Background noise or hiss in the AI voice** — RVC also converts room noise: raise the **Gate** threshold under *Effects → Advanced effect settings* (e.g. -40 dB) or use headphones, and prefer the **300 ms** block over *Minimum latency* (the 100 ms turbo mode is noisier).
+- **Background noise or hiss in the AI voice** — keep **Noise suppression (RNNoise)** ticked under the Processing block (it removes stationary noise before the AI voice), use headphones and prefer the **300 ms** block over *Minimum latency*. If needed, raise the **Gate** threshold under *Effects → Advanced effect settings* (e.g. -40 dB).
 - **"Buffer underrun or overrun"** — a harmless device hiccup (common when a USB mic starts); the app keeps running and counts it under *Advanced & diagnostics*.
 - **Windows SmartScreen warning** — the app is not code-signed yet; choose *More info → Run anyway* or build it yourself.
 

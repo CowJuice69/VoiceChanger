@@ -36,6 +36,8 @@ impl std::error::Error for AudioError {}
 pub struct SharedAudio {
     pub params: AtomicDspParams,
     pub monitor: AtomicBool,
+    /// RNNoise background noise suppression before the neural stage (default on).
+    pub noise_suppression: AtomicBool,
     latency_us: AtomicU64,
     input_dev_us: AtomicU64,
     output_dev_us: AtomicU64,
@@ -51,6 +53,7 @@ impl Default for SharedAudio {
         Self {
             params: AtomicDspParams::default(),
             monitor: AtomicBool::new(false),
+            noise_suppression: AtomicBool::new(true),
             latency_us: AtomicU64::new(0),
             input_dev_us: AtomicU64::new(0),
             output_dev_us: AtomicU64::new(0),
@@ -498,6 +501,9 @@ where
     let mut resampled: Vec<f32> = Vec::with_capacity(32_768);
     let mut resampler = (in_rate != out_rate).then(|| LinearResampler::new(in_rate, out_rate));
     let mut neural = neural;
+    // RNNoise background noise suppression before the neural voice stage
+    // (active at 48 kHz; pass-through at other capture rates).
+    let mut noise_suppressor = vc_dsp::NoiseSuppressor::new(in_rate as f32);
 
     let input_err_shared = shared.clone();
     let input_stream = input_device
@@ -538,7 +544,16 @@ where
                 // Optional neural stage. On fallback it leaves the block as
                 // the DSP output, so the pipeline keeps working seamlessly.
                 if let Some(neural) = neural.as_mut() {
+                    // Background noise suppression (RNNoise) before the AI
+                    // voice so room noise is not converted into artifacts.
+                    if in_shared.noise_suppression.load(Ordering::Relaxed) {
+                        noise_suppressor.process_block(&mut processed);
+                    }
                     neural.process_block(&mut processed);
+                    // Soft limiter: peaks from the generator never clip hard.
+                    for sample in processed.iter_mut() {
+                        *sample = vc_dsp::soft_limit(*sample);
+                    }
                 }
 
                 let (samples, pushed) = match resampler.as_mut() {

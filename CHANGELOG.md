@@ -4,6 +4,14 @@ All notable changes of VoiceChanger. Detailed release notes for every version
 live in [`docs/releases/`](docs/releases/) (the same text published on GitHub
 Releases).
 
+## v0.7.0-beta.3 — 2026-12-28
+
+- **Noise suppression (RNNoise)** before the AI voice: on by default in Real voice (AI) with a live checkbox under the Processing block (`nnnoiseless`, 48 kHz; pass-through at other capture rates), persisted in `settings.json` as `noise_suppression`.
+- **RMS noise gate with hysteresis** in the DSP chain: smoothed RMS detector (~10 ms, √2 peak-equivalent), opens at the threshold and closes below 70 % of it (~-3 dB) so short noise peaks do not flap the gate.
+- **Soft limiter** on the neural output: transparent below -1 dBFS, smooth tanh saturation towards -0.0009 dBFS.
+- Dependencies: `nnnoiseless` 0.5.2 (BSD-3-Clause, pure Rust port of RNNoise) added to `vc-dsp`; 310 runtime crates / 572 Cargo.lock crates in the notices.
+- Tests: 95 passing (+3 ignored network tests); `vc-dsp` 29 tests.
+
 ## v0.7.0-beta.2 — 2026-12-28
 
 - Maintenance pre-release with no functional changes: validates the GitHub Actions release pipeline (`CI` + `Release` workflows), `scripts/bump_version.py`, versioned release notes in `docs/releases/`, `CHANGELOG.md` and the in-app updater path `0.7.0-beta.1 → 0.7.0-beta.2`.
