@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Voice model guide (rvc.json, .pth, .onnx, .index)
+    url: https://github.com/CowJuice69/VoiceChanger/blob/main/docs/MODELS.md
+    about: How to add or convert RVC voices, use .index retrieval and what license/consent fields mean.
+  - name: Security vulnerability
+    url: https://github.com/CowJuice69/VoiceChanger/security/advisories/new
+    about: Please report security problems privately instead of opening a public issue.

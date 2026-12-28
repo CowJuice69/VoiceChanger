@@ -6,6 +6,7 @@
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-38d886?style=for-the-badge)](LICENSE)
 [![Version](https://img.shields.io/badge/version-0.8.0--beta.2-38d886?style=for-the-badge)](https://github.com/CowJuice69/VoiceChanger/releases)
+[![CI](https://github.com/CowJuice69/VoiceChanger/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/CowJuice69/VoiceChanger/actions/workflows/ci.yml)
 [![Windows 10/11](https://img.shields.io/badge/Windows-10%20%7C%2011-2f81f7?style=for-the-badge&logo=windows11&logoColor=white)](#)
 [![No account, no cloud](https://img.shields.io/badge/no%20account%20%C2%B7%20no%20cloud-100%25%20local-2f81f7?style=for-the-badge)](#)
 [![Support me on Ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/cowjuice69)
@@ -53,6 +54,8 @@ In **Step 2**, below **"Use as a microphone in Discord, OBS or games"**, click *
 3. Keep **Processing block** at **300 ms (recommended)** — or press **Minimum latency** for the faster, lower-quality 100 ms mode. **Noise suppression (RNNoise)** is on by default: it removes background noise from the microphone before the AI voice (checkbox under the Processing block; 48 kHz only, other capture rates bypass it).
 4. If the voice has a FAISS `.index` file (retrieval), an **Index retrieval (FAISS)** slider appears under the processing options — **75 %** is the RVC default, **0 %** turns retrieval off. It blends each ContentVec frame with its 8 nearest neighbours from the `.index` before the generator; changes apply live from the next block.
 5. Click **Turn On VoiceChanger**. The first load takes ~5–8 s; the green strip shows **AI voice active** with live statistics. If the AI can't keep up, the app falls back to the effects by itself and tells you why.
+
+See **[docs/MODELS.md](docs/MODELS.md)** for supported formats, `.pth`/`.onnx`/`.index` details, the full `rvc.json` reference and model troubleshooting.
 
 Example `rvc.json` (`license` and `consent` are mandatory):
 
@@ -103,7 +106,7 @@ Built with **Rust** (egui/eframe UI, cpal audio, ONNX Runtime + DirectML for AI)
 
 ```powershell
 cargo run -p vc-app --release          # run the app
-cargo test -p vc-dsp -p vc-presets -p vc-audio -p vc-cable -p vc-neural -p vc-rvc -p vc-app   # 120 tests + 3 ignored network tests
+cargo test -p vc-dsp -p vc-presets -p vc-audio -p vc-cable -p vc-neural -p vc-rvc -p vc-app   # 121 tests + 3 ignored network tests
 cargo about generate --offline about.hbs -o THIRD_PARTY_LICENSES.md   # refresh crate license texts
 ```
 
@@ -111,6 +114,14 @@ cargo about generate --offline about.hbs -o THIRD_PARTY_LICENSES.md   # refresh 
 - **Third-party notices:** [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) (components, font licenses, license texts) and [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md) (generated per-crate texts and copyright notices)
 - **Crates:** `vc-dsp` (effects DSP) · `vc-presets` · `vc-audio` (cpal engine, WAV recording, mic test) · `vc-cable` (VB-Cable integration) · `vc-ort` (ONNX Runtime/DirectML) · `vc-neural` (streaming worker, fallback) · `vc-rvc` (RVC pipeline, FAISS retrieval, resampler, streaming) · `vc-app` (UI, tray icon, i18n)
 - **Installer:** `installer/` (Inno Setup 6; built and silently tested by the release workflow) · **winget manifests:** `packaging/winget/`
+
+## 🤝 Community & contributing
+
+- **Voice model guide:** [docs/MODELS.md](docs/MODELS.md) — add/convert voices, `.index` retrieval, `rvc.json` reference and troubleshooting.
+- **Contributing:** [CONTRIBUTING.md](CONTRIBUTING.md) — development setup, tests, conventions and the release process.
+- **Bug reports & ideas:** use the [issue templates](https://github.com/CowJuice69/VoiceChanger/issues/new/choose); in the app, *Advanced & diagnostics → Copy diagnostics* copies version, engine, latency and error details for your report.
+- **Security:** report vulnerabilities privately — see [SECURITY.md](SECURITY.md).
+- **Code of Conduct:** [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
 
 ## ❤️ Support
 

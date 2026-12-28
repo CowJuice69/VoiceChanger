@@ -3,7 +3,7 @@
 Architecture, streaming internals, measurements, limitations and roadmap. For the user guide, screenshots and quick start, see the [README](../README.md).
 
 
-> **Status: Phase 6 — pre-release v0.7.0-beta.4 — RVC quality: FAISS .index retrieval, Kaiser-sinc resampler, rnd verification** — complete DSP, persistent presets, global hotkeys, virtual microphone via VB-Cable, ONNX neural engine streaming with **ONNX Runtime + DirectML** and **real neural voice via RVC** (ContentVec + RMVPE + RVC v2 generator) with **300 ms left context, SOLA alignment and overlap-add**, **default 300 ms block** (quality mode, ~0.6 s) and a **"Minimum latency"** button (100 ms + neutral DSP, turbo mode, ~0.29 s), with automatic fallback to DSP. Redesigned card-based interface (dark theme, tab badges, voice selector, output cards and gradient primary button).
+> **Status: Phase 7 — pre-release v0.8.0-beta.2 — community & docs: model guide, contributing/security/conduct, issue forms, Copy diagnostics** — complete DSP, persistent presets, global hotkeys, virtual microphone via VB-Cable, ONNX neural engine streaming with **ONNX Runtime + DirectML** and **real neural voice via RVC** (ContentVec + RMVPE + RVC v2 generator) with **300 ms left context, SOLA alignment and overlap-add**, **default 300 ms block** (quality mode, ~0.6 s) and a **"Minimum latency"** button (100 ms + neutral DSP, turbo mode, ~0.29 s), with automatic fallback to DSP. Redesigned card-based interface (dark theme, tab badges, voice selector, output cards and gradient primary button).
 
 ## How it works inside
 
@@ -99,6 +99,7 @@ generator ONNX: phone, phone_lengths, pitch, pitchf, ds, rnd → audio [1,1,2F*h
 - **Persistence** in `%APPDATA%\VoiceChanger\` (or `VOICECHANGER_DATA_DIR` if set): `presets.json`, `settings.json` (preset, parameters, monitor, output, neural model, RVC voice, transpose, language, noise suppression, close_to_tray, window_size, window_pos, rvc_index_rate), `models/`, `recordings/` (WAV takes).
 - **Global hotkeys** (`global-hotkey`): `Ctrl+Alt+1…8` = presets; `Ctrl+Alt+V` = turn VoiceChanger on/off (or cancel a pending load); `Ctrl+Alt+M` = mute/unmute output (emergency mute). They are handled in every frame, including while the window is hidden in the tray.
 
+- **Diagnostics & support**: *Advanced & diagnostics* has **Copy diagnostics** (copies a plain-text report with version, language, OS/architecture, tab, preset, monitor/RNNoise/tray/hotkey state, RVC voice/chunk/transpose/index-rate and, while the engine runs, capture/output names and formats, neural model/backend/stats, callback/device latency, xruns and processed blocks; built by the pure `format_diagnostics` function and tested), **Open data folder**, **Open recordings folder** and links to the source code, issue tracker and voice model guide. Community files: `docs/MODELS.md` (voice models, `.index`, `rvc.json`, troubleshooting), `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, `.github/ISSUE_TEMPLATE/{bug_report,feature_request,config}.yml` and `.github/PULL_REQUEST_TEMPLATE.md`.
 ### Layout
 
 ```
@@ -110,8 +111,12 @@ crates/
   vc-ort/      ONNX Runtime (ort 2.0): DirectML/CPU sessions and multi-input/output wrapper
   vc-neural/   ONNX streaming, worker, fallback, built-in demo — 11 tests
   vc-rvc/      RVC ONNX: ContentVec, RMVPE (mel + decode), generator, streaming with context + SOLA + overlap-add, live transpose/index-rate handles, FAISS .index retrieval reader (`faiss.rs`), Kaiser-sinc resampler, silence bypass, downloader — 39 tests (1 network test ignored)
-  vc-app/      egui/eframe binary (main.rs + ui_kit.rs: theme/fonts/painted widgets + tray.rs: system tray + i18n.rs: EN/PT + converter.rs: Converter tab and converter pack + updater.rs: in-app updates) — 17 tests (2 ignored network tests: pack download and GitHub releases API)
+  vc-app/      egui/eframe binary (main.rs + ui_kit.rs: theme/fonts/painted widgets + tray.rs: system tray + i18n.rs: EN/PT + converter.rs: Converter tab and converter pack + updater.rs: in-app updates) — 18 tests (2 ignored network tests: pack download and GitHub releases API)
 docs/screenshots/  real app screenshots used in this README
+docs/MODELS.md     voice model guide (rvc.json, .pth/.onnx/.index, retrieval, troubleshooting)
+docs/releases/     release notes per version (rendered into GitHub Releases)
+CONTRIBUTING.md, SECURITY.md, CODE_OF_CONDUCT.md  contribution, security and community policies
+.github/           CI + Release workflows, issue forms, PR template, FUNDING.yml
 tools/gen_demo_model.py   demo neural model generator (Python + onnx + numpy)
 tools/converter/          converter pack sources: convert_pth.py + RVC exporter modules (MIT)
 tools/build_converter_pack.py  builds the optional converter pack zip (~212 MB)
@@ -131,7 +136,7 @@ Requires stable Rust (tested with 1.100) and the MSVC toolchain on Windows.
 cargo run -p vc-app --release
 
 # tests (unit and light integration; does not use the large models)
-# current total: 120 tests passing (3 network tests are ignored by default)
+# current total: 121 tests passing (3 network tests are ignored by default)
 cargo test -p vc-dsp -p vc-presets -p vc-audio -p vc-cable -p vc-neural -p vc-rvc -p vc-app
 
 # network test ignored by default (downloads a small file from Hugging Face and validates SHA-256)
@@ -302,6 +307,7 @@ WAVs to listen to (same voice, same text): `test-assets\stream-compare\speech_{i
 - **Phase 4 (MVP done)**: ONNX Runtime + DirectML backend, complete RVC ONNX pipeline (ContentVec + RMVPE + generator), block streaming with automatic fallback — now with a 300 ms default block, 300 ms left context, 20–40 ms lookahead, 10 ms SOLA and correlation-aware crossfade (100 ms turbo without context) —, base model downloader with SHA-256, voice/transpose/status UI, offline, benchmark and stream-comparison examples.
 - **Phase 5 (done)**: system tray icon (show/hide, on/off, mute, quit), close-to-tray, window geometry persistence, `Ctrl+Alt+V` turn on/off + `Ctrl+Alt+M` mute, WAV recording of the processed voice, microphone level test, resumable/cancellable converter pack download, version in the footer and refreshed headless screenshots (home + converter).
 - **Phase 6 (done)**: RVC quality — pure-Rust FAISS `.index` retrieval (`IndexIVFFlat`/`IndexFlatL2`, official RVC `k=8`, `1/d²` weights, default `index_rate` 0.75, live slider), voice installation copies sibling `.index`, Kaiser-sinc resampler (48→16 kHz and 40→48 kHz metrics improved by 20–100 dB), `rnd` verified against official ONNX inference.
+- **Phase 7 (done)**: community & docs — `docs/MODELS.md`, `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, GitHub issue forms (bug report, feature request) and PR template, **Copy diagnostics** / **Open data folder** / community links in *Advanced & diagnostics*, CI badge, final pre-release `0.8.0-beta.3`.
 - **Next steps**: human listening of the `compare_stream` WAVs and parameter fine-tuning (context size, SOLA window, crossfade); parallelize ContentVec and RMVPE per block; adaptive headroom and sub-100 ms blocks with a causal/streaming model to attack the ~0.29 s floor; curated voice catalog with clear license/consent (optional download from the app); fp16/DirectML and session caching; app code signing; human listening tests (including real FAISS indexes) and live-desktop QA of the tray icon and WAV recording.
 
 ### About a custom microphone driver

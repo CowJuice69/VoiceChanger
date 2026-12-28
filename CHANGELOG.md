@@ -4,6 +4,14 @@ All notable changes of VoiceChanger. Detailed release notes for every version
 live in [`docs/releases/`](docs/releases/) (the same text published on GitHub
 Releases).
 
+## v0.8.0-beta.3 — 2026-12-28
+
+- **Voice model guide** (`docs/MODELS.md`): supported RVC v2 formats, adding voices (`.pth` converter, `.onnx`, manual), full `rvc.json` reference, FAISS `.index` retrieval (formats, auto-detection, slider, unsupported formats), license/consent and troubleshooting; linked from README, issue templates and the app.
+- **Copy diagnostics** in *Advanced & diagnostics*: copies a plain-text report (version, OS, tab, toggles, hotkeys, RVC voice/index rate, engine devices, neural stats, latencies, xruns, blocks) to the clipboard for bug reports, with inline "Diagnostics copied ✓" feedback; pure `format_diagnostics` function + unit test.
+- **QoL**: **Open data folder** button; links to source code, issue tracker ("Report a bug or idea") and voice model guide; README CI badge and "Community & contributing" section.
+- **Community files**: `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, GitHub issue forms (bug report, feature request), issue template config and PR template.
+- No new dependencies; tests: 121 passing (+3 ignored network tests).
+
 ## v0.8.0-beta.2 — 2026-12-28
 
 - **FAISS `.index` retrieval** (`vc-rvc/src/faiss.rs`, pure Rust, no FAISS dependency): reads RVC `IndexIVFFlat` (L2 — modern `IwFl` and legacy) and `IndexFlatL2` files, blends each ContentVec frame with its 8 nearest neighbours (`weight = 1/distance²`, default `index_rate` 0.75) before the generator, auto-detects `*.index` in the voice folder (`added_*` preferred) or `index_file` in `rvc.json`; live **Index retrieval (FAISS)** slider (0–100 %, persisted as `rvc_index_rate`); Converter copies a sibling `.index` when installing a voice. Verified against FAISS 1.16.1 fixtures; feature-level evaluation 79.4 → 12.4 mean distance at 75 %.
