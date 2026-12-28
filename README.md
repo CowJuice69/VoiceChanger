@@ -5,7 +5,7 @@
 ### Change your voice in calls, games and recordings — free, open source and 100% on your PC
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-38d886?style=for-the-badge)](LICENSE)
-[![Version](https://img.shields.io/badge/version-0.7.0--beta.2-38d886?style=for-the-badge)](https://github.com/CowJuice69/VoiceChanger/releases)
+[![Version](https://img.shields.io/badge/version-0.7.0--beta.3-38d886?style=for-the-badge)](https://github.com/CowJuice69/VoiceChanger/releases)
 [![Windows 10/11](https://img.shields.io/badge/Windows-10%20%7C%2011-2f81f7?style=for-the-badge&logo=windows11&logoColor=white)](#)
 [![No account, no cloud](https://img.shields.io/badge/no%20account%20%C2%B7%20no%20cloud-100%25%20local-2f81f7?style=for-the-badge)](#)
 [![Support me on Ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/cowjuice69)
