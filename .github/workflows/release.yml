@@ -94,6 +94,46 @@ jobs:
       - name: Build release executable
         run: cargo build -p vc-app --release
 
+      - name: Install Inno Setup 6
+        shell: pwsh
+        run: |
+          choco install innosetup --no-progress -y
+          $iscc = Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { throw "ISCC.exe not found after installing Inno Setup" }
+          & $iscc /? | Select-Object -First 1
+
+      - name: Build installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $iscc = Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"
+          & $iscc "installer\VoiceChanger.iss"
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
+          $setup = "dist\VoiceChanger-Setup-$($env:VERSION).exe"
+          if (-not (Test-Path $setup)) { throw "installer not found: $setup" }
+          Get-Item $setup | Select-Object Name, Length, LastWriteTime
+
+      - name: Test installer silently (install + uninstall)
+        shell: pwsh
+        run: |
+          $setup = (Resolve-Path "dist\VoiceChanger-Setup-$($env:VERSION).exe").Path
+          $dir = Join-Path $env:RUNNER_TEMP "vc-install-test"
+          if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
+          $p = Start-Process -FilePath $setup -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/SP-","/DIR=$dir" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "installer exited with $($p.ExitCode)" }
+          foreach ($f in @("voicechanger.exe","LICENSE","THIRD_PARTY_NOTICES.md","THIRD_PARTY_LICENSES.md","README.md","vendor\vb-cable\VBCABLE_Driver_Pack46.zip")) {
+            if (-not (Test-Path (Join-Path $dir $f))) { throw "missing after install: $f" }
+          }
+          $vi = (Get-Item (Join-Path $dir "voicechanger.exe")).VersionInfo
+          "installed exe version: $($vi.ProductVersion)"
+          if ($vi.ProductVersion -ne $env:VERSION) { throw "installed exe version '$($vi.ProductVersion)' != '$($env:VERSION)'" }
+          $uninstaller = Join-Path $dir "unins000.exe"
+          if (-not (Test-Path $uninstaller)) { throw "uninstaller not found" }
+          $u = Start-Process -FilePath $uninstaller -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -Wait -PassThru
+          if ($u.ExitCode -ne 0) { throw "uninstaller exited with $($u.ExitCode)" }
+          Start-Sleep -Seconds 2
+          if (Test-Path (Join-Path $dir "voicechanger.exe")) { throw "voicechanger.exe still present after uninstall" }
+          "installer silent install/uninstall OK"
+
       - name: Prepare release assets
         shell: bash
         run: |
@@ -123,7 +163,12 @@ jobs:
             "repos/$GITHUB_REPOSITORY/releases/assets/$PACK_ASSET_ID" > "$PACK"
           python scripts/check_pack_pin.py "$PACK"
 
-          python scripts/render_release_notes.py "$VERSION" "$EXE" "dist/release-body.md"
+          SETUP="dist/VoiceChanger-Setup-$VERSION.exe"
+          python scripts/winget_manifest.py --version "$VERSION" \
+            --setup "$SETUP" \
+            --out "dist/winget-$VERSION" \
+            --zip "dist/VoiceChanger-winget-$VERSION.zip"
+          python scripts/render_release_notes.py "$VERSION" "$EXE" "dist/release-body.md" "$SETUP"
           ls -l dist
 
       - name: Upload dry-run artifact
@@ -133,6 +178,8 @@ jobs:
           name: release-dry-run-${{ inputs.version }}
           path: |
             dist/VoiceChanger-${{ inputs.version }}-windows-x64.exe
+            dist/VoiceChanger-Setup-${{ inputs.version }}.exe
+            dist/VoiceChanger-winget-${{ inputs.version }}.zip
             dist/release-body.md
 
       - name: Commit version bump, tag and publish release
@@ -149,7 +196,9 @@ jobs:
           git push origin "refs/tags/v$VERSION"
           gh release create "v$VERSION" \
             "dist/VoiceChanger-$VERSION-windows-x64.exe" \
+            "dist/VoiceChanger-Setup-$VERSION.exe" \
             "dist/VoiceChanger-Converter-Pack-$VERSION-windows-x64.zip" \
+            "dist/VoiceChanger-winget-$VERSION.zip" \
             LICENSE \
             THIRD_PARTY_NOTICES.md \
             THIRD_PARTY_LICENSES.md \
@@ -167,6 +216,13 @@ jobs:
           if [ -f "$EXE" ]; then
             echo "- exe size: $(stat -c %s "$EXE") bytes" >> "$GITHUB_STEP_SUMMARY"
             echo "- exe sha256: \`$(sha256sum "$EXE" | cut -d' ' -f1)\`" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ -f "dist/VoiceChanger-Setup-$VERSION.exe" ]; then
+            echo "- setup size: $(stat -c %s "dist/VoiceChanger-Setup-$VERSION.exe") bytes" >> "$GITHUB_STEP_SUMMARY"
+            echo "- setup sha256: \`$(sha256sum "dist/VoiceChanger-Setup-$VERSION.exe" | cut -d' ' -f1)\`" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ -f "dist/VoiceChanger-winget-$VERSION.zip" ]; then
+            echo "- winget manifests: dist/VoiceChanger-winget-$VERSION.zip" >> "$GITHUB_STEP_SUMMARY"
           fi
           if [ -f dist/VoiceChanger-Converter-Pack-"$VERSION"-windows-x64.zip ]; then
             echo "- pack sha256: \`$(sha256sum dist/VoiceChanger-Converter-Pack-"$VERSION"-windows-x64.zip | cut -d' ' -f1)\`" >> "$GITHUB_STEP_SUMMARY"

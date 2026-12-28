@@ -1,5 +1,6 @@
 ; VoiceChanger - Inno Setup 6 script
-; Build with: powershell -ExecutionPolicy Bypass -File installer\build-installer.ps1
+; Built by the GitHub Actions "Release" workflow (installs Inno Setup with
+; choco) or locally with: powershell -ExecutionPolicy Bypass -File installer\build-installer.ps1
 ; (requires Inno Setup 6: winget install --id JRSoftware.InnoSetup -e)
 
 #define MyAppName "VoiceChanger"
@@ -16,8 +17,8 @@ AppPublisher={#MyAppPublisher}
 DefaultDirName={autopf}\{#MyAppName}
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
-; The app itself installs per-user; VB-CABLE is installed later by the app
-; through VB-Audio's own setup, which elevates on demand.
+; Installs per-user (no admin needed). VB-CABLE is installed later by the app
+; itself through VB-Audio's own setup, which elevates on demand.
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
@@ -31,10 +32,13 @@ InfoBeforeFile=INFO-BEFORE.txt
 UninstallDisplayIcon={app}\{#MyAppExeName}
 
 [Languages]
+; The default wizard language is English (Default.isl); Brazilian Portuguese
+; can be picked in the language dialog.
+Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "brazilianportuguese"; MessagesFile: "compiler:Languages\BrazilianPortuguese.isl"
 
 [Tasks]
-Name: "desktopicon"; Description: "Criar atalho na área de trabalho"; GroupDescription: "Atalhos:"; Flags: unchecked
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
 ; The app embeds the official VB-CABLE package; the vendor folder is also
@@ -52,4 +56,4 @@ Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\{#MyAppExeName}"; Description: "Abrir o {#MyAppName}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent

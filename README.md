@@ -32,7 +32,7 @@ In **Step 2**, below **"Use as a microphone in Discord, OBS or games"**, click *
 
 ## 🚀 Quick start
 
-1. **Download and open** the portable `.exe` from [**Releases**](https://github.com/CowJuice69/VoiceChanger/releases) (Windows 10/11 x64, ~65 MB). Nothing to install. If SmartScreen warns that the app is unsigned, choose **More info → Run anyway**.
+1. **Download and open** the portable `.exe` — or run the installer `VoiceChanger-Setup-…exe` (per-user, no admin, Start Menu shortcut + uninstaller) — from [**Releases**](https://github.com/CowJuice69/VoiceChanger/releases) (Windows 10/11 x64, ~65 MB). If SmartScreen warns that the app is unsigned, choose **More info → Run anyway**.
 2. **Choose your voice** on the **Voice effects** tab, or open **Real voice (AI)** and download the base models once (~740 MB) to use an AI voice.
 3. **Choose where the sound goes** and click the green **Turn On VoiceChanger** button.
 
@@ -94,14 +94,14 @@ Built with **Rust** (egui/eframe UI, cpal audio, ONNX Runtime + DirectML for AI)
 
 ```powershell
 cargo run -p vc-app --release          # run the app
-cargo test -p vc-dsp -p vc-presets -p vc-audio -p vc-cable -p vc-neural -p vc-rvc -p vc-app   # 82 tests + 1 ignored network test
+cargo test -p vc-dsp -p vc-presets -p vc-audio -p vc-cable -p vc-neural -p vc-rvc -p vc-app   # 95 tests + 3 ignored network tests
 cargo about generate --offline about.hbs -o THIRD_PARTY_LICENSES.md   # refresh crate license texts
 ```
 
 - **Architecture, pipeline details, benchmarks and limitations:** [`docs/TECHNICAL.md`](docs/TECHNICAL.md)
 - **Third-party notices:** [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) (components, font licenses, license texts) and [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md) (generated per-crate texts and copyright notices)
 - **Crates:** `vc-dsp` (effects DSP) · `vc-presets` · `vc-audio` (cpal engine, streaming stage) · `vc-cable` (VB-Cable integration) · `vc-ort` (ONNX Runtime/DirectML) · `vc-neural` (streaming worker, fallback) · `vc-rvc` (RVC pipeline + streaming) · `vc-app` (UI, i18n)
-- **Installer script:** `installer/` (Inno Setup 6; not built yet)
+- **Installer:** `installer/` (Inno Setup 6; built and silently tested by the release workflow) · **winget manifests:** `packaging/winget/`
 
 ## ❤️ Support
 

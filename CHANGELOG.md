@@ -4,6 +4,11 @@ All notable changes of VoiceChanger. Detailed release notes for every version
 live in [`docs/releases/`](docs/releases/) (the same text published on GitHub
 Releases).
 
+## v0.7.0-beta.4 — 2026-12-28
+
+- **Windows installer (Inno Setup 6)**: `VoiceChanger-Setup-<version>.exe` — per-user (no admin), Start Menu + optional desktop shortcut, uninstaller, English/Brazilian Portuguese wizard, bundled VB-Cable package (not installed), notices/licenses; built and silently install/uninstall-tested by the `Release` workflow; portable exe still available.
+- **Winget manifests**: `scripts/winget_manifest.py` generates `CowJuice69.VoiceChanger` manifests (version, installer with SHA-256, en-US locale) from the Setup exe; attached to the release as `VoiceChanger-winget-<version>.zip`; submission steps in `packaging/winget/README.md`.
+
 ## v0.7.0-beta.3 — 2026-12-28
 
 - **Noise suppression (RNNoise)** before the AI voice: on by default in Real voice (AI) with a live checkbox under the Processing block (`nnnoiseless`, 48 kHz; pass-through at other capture rates), persisted in `settings.json` as `noise_suppression`.
