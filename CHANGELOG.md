@@ -4,6 +4,10 @@ All notable changes of VoiceChanger. Detailed release notes for every version
 live in [`docs/releases/`](docs/releases/) (the same text published on GitHub
 Releases).
 
+## v0.7.0-beta.2 — 2026-12-28
+
+- Maintenance pre-release with no functional changes: validates the GitHub Actions release pipeline (`CI` + `Release` workflows), `scripts/bump_version.py`, versioned release notes in `docs/releases/`, `CHANGELOG.md` and the in-app updater path `0.7.0-beta.1 → 0.7.0-beta.2`.
+
 ## v0.7.0-beta.1 — 2026-12-27
 
 - **App icon** embedded in `voicechanger.exe` (Explorer, taskbar, shortcuts, UAC) and shown in the window title bar.
