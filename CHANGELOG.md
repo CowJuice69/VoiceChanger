@@ -1,0 +1,22 @@
+# Changelog
+
+All notable changes of VoiceChanger. Detailed release notes for every version
+live in [`docs/releases/`](docs/releases/) (the same text published on GitHub
+Releases).
+
+## v0.7.0-beta.1 — 2026-12-27
+
+- **App icon** embedded in `voicechanger.exe` (Explorer, taskbar, shortcuts, UAC) and shown in the window title bar.
+- **Responsive Real voice (AI) tab**: RVC models load on a background thread (`Cancel loading`, loading strip); voice/block/output changes restart in the background; **Pitch (transpose)** applies live on the next chunk; the base-model SHA-256 check runs in the background.
+- **Converter tab** (third tab of Step 1): convert RVC v2 `.pth` checkpoints to ONNX with an optional one-time **converter pack** (~212 MB, SHA-256 verified: embedded Python 3.14 + PyTorch 2.16 CPU + RVC exporter modules), or install an `.onnx` generator directly; drag & drop supported; RVC v1 and non-f0 models rejected with clear messages.
+- **Less background noise in turbo mode**: silent streaming windows (below -55 dBFS RMS) bypass the network, removing the 100 ms "Minimum latency" hiss in pauses.
+- **In-app auto-updater**: checks GitHub Releases at startup and via *Advanced & diagnostics → Check for updates*; `Update available → Download and install → Restart now to update` (size + SHA-256 verified, exe swapped in place and relaunched).
+- Ko-fi support link (README, app, `.github/FUNDING.yml`), complete third-party license texts (notices §7 + generated `THIRD_PARTY_LICENSES.md`), shorter README with deep documentation in `docs/TECHNICAL.md`.
+- Tests: 88 passing (+3 ignored network tests).
+
+## v0.6.0-beta.1 — 2026-12-27
+
+- First public pre-release: portable Windows x64 app with real-time DSP effects (Natural, High, Deep, Chipmunk, Monster, Radio, Robot, Cave, Megaphone), RVC v2 ONNX voice conversion (ONNX Runtime + DirectML, tract fallback) and VB-Cable virtual microphone (official package embedded, guided install).
+- RVC quality mode: 300 ms block + 300 ms left context + 40 ms lookahead + SOLA search + correlation-aware crossfade; turbo 100 ms mode for minimum latency.
+- Redesigned egui home screen (EN default, PT toggle), preset persistence, global hotkeys (`Ctrl+Alt+1..8`, `Ctrl+Alt+M`).
+- Tests: 75 passing (+1 ignored network test).

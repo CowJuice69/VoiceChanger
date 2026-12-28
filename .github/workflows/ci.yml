@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Cache cargo-about
+        id: cargo-about
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-about.exe
+          key: cargo-about-0.9.3-windows
+
+      - name: Install cargo-about
+        if: steps.cargo-about.outputs.cache-hit != 'true'
+        run: cargo install cargo-about --version 0.9.3 --locked --features cli
+
+      - name: Fetch all crates (cargo-about reads the full Cargo.lock)
+        run: cargo fetch
+
+      - name: Tests
+        run: >-
+          cargo test -p vc-dsp -p vc-presets -p vc-audio -p vc-cable
+          -p vc-neural -p vc-rvc -p vc-app
+
+      - name: Clippy
+        run: >-
+          cargo clippy -p vc-dsp -p vc-presets -p vc-audio -p vc-cable
+          -p vc-neural -p vc-rvc -p vc-app --all-targets -- -D warnings
+
+      - name: Third-party license texts are up to date
+        shell: bash
+        run: |
+          cargo about generate --offline about.hbs -o THIRD_PARTY_LICENSES.md
+          git diff --exit-code -- THIRD_PARTY_LICENSES.md

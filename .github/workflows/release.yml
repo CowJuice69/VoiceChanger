@@ -1,0 +1,174 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "New version (e.g. 0.7.0-beta.2). Requires docs/releases/v<version>.md"
+        required: true
+        type: string
+      dry_run:
+        description: "Build and verify only (no commit, tag or GitHub release)"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+  VERSION: ${{ inputs.version }}
+  DRY_RUN: ${{ inputs.dry_run }}
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Cache cargo-about
+        id: cargo-about
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-about.exe
+          key: cargo-about-0.9.3-windows
+
+      - name: Install cargo-about
+        if: steps.cargo-about.outputs.cache-hit != 'true'
+        run: cargo install cargo-about --version 0.9.3 --locked --features cli
+
+      - name: Fetch all crates (cargo-about reads the full Cargo.lock)
+        run: cargo fetch
+
+      - name: Validate version and release notes
+        shell: bash
+        run: |
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::invalid version '$VERSION'"
+            exit 1
+          fi
+          if [ ! -f "docs/releases/v$VERSION.md" ]; then
+            echo "::error::missing docs/releases/v$VERSION.md (release notes must be committed first)"
+            exit 1
+          fi
+          if git rev-parse -q --verify "refs/tags/v$VERSION" >/dev/null; then
+            echo "::error::tag v$VERSION already exists"
+            exit 1
+          fi
+
+      - name: Bump version everywhere
+        shell: bash
+        run: python scripts/bump_version.py "$VERSION"
+
+      - name: Tests
+        run: >-
+          cargo test -p vc-dsp -p vc-presets -p vc-audio -p vc-cable
+          -p vc-neural -p vc-rvc -p vc-app
+
+      - name: Clippy
+        run: >-
+          cargo clippy -p vc-dsp -p vc-presets -p vc-audio -p vc-cable
+          -p vc-neural -p vc-rvc -p vc-app --all-targets -- -D warnings
+
+      - name: Build release executable
+        run: cargo build -p vc-app --release
+
+      - name: Prepare release assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          EXE="dist/VoiceChanger-$VERSION-windows-x64.exe"
+          cp target/release/voicechanger.exe "$EXE"
+
+          # The converter pack content does not change with the version: reuse the
+          # newest pack asset from the existing releases, renamed for this version.
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=30" > "$RUNNER_TEMP/releases.json"
+          PACK_ASSET_ID=$(python - "$RUNNER_TEMP/releases.json" <<'PY'
+          import json, sys
+          releases = json.load(open(sys.argv[1], encoding="utf-8"))
+          assets = [a for r in releases if not r.get("draft")
+                    for a in r.get("assets", [])
+                    if a["name"].startswith("VoiceChanger-Converter-Pack-") and a["name"].endswith(".zip")]
+          print(assets[0]["id"] if assets else "")
+          PY
+          )
+          if [ -z "$PACK_ASSET_ID" ]; then
+            echo "::error::no existing converter pack asset found in the releases; upload one first"
+            exit 1
+          fi
+          PACK="dist/VoiceChanger-Converter-Pack-$VERSION-windows-x64.zip"
+          gh api -H "Accept: application/octet-stream" \
+            "repos/$GITHUB_REPOSITORY/releases/assets/$PACK_ASSET_ID" > "$PACK"
+          python scripts/check_pack_pin.py "$PACK"
+
+          python scripts/render_release_notes.py "$VERSION" "$EXE" "dist/release-body.md"
+          ls -l dist
+
+      - name: Upload dry-run artifact
+        if: ${{ inputs.dry_run }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-dry-run-${{ inputs.version }}
+          path: |
+            dist/VoiceChanger-${{ inputs.version }}-windows-x64.exe
+            dist/release-body.md
+
+      - name: Commit version bump, tag and publish release
+        if: ${{ !inputs.dry_run }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Release v$VERSION"
+          git tag -a "v$VERSION" -m "VoiceChanger v$VERSION"
+          git push origin "HEAD:main"
+          git push origin "refs/tags/v$VERSION"
+          gh release create "v$VERSION" \
+            "dist/VoiceChanger-$VERSION-windows-x64.exe" \
+            "dist/VoiceChanger-Converter-Pack-$VERSION-windows-x64.zip" \
+            LICENSE \
+            THIRD_PARTY_NOTICES.md \
+            THIRD_PARTY_LICENSES.md \
+            --title "VoiceChanger v$VERSION — pre-release" \
+            --notes-file dist/release-body.md \
+            --prerelease
+
+      - name: Summary
+        if: always()
+        shell: bash
+        run: |
+          EXE="dist/VoiceChanger-$VERSION-windows-x64.exe"
+          echo "### VoiceChanger v$VERSION" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          if [ -f "$EXE" ]; then
+            echo "- exe size: $(stat -c %s "$EXE") bytes" >> "$GITHUB_STEP_SUMMARY"
+            echo "- exe sha256: \`$(sha256sum "$EXE" | cut -d' ' -f1)\`" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ -f dist/VoiceChanger-Converter-Pack-"$VERSION"-windows-x64.zip ]; then
+            echo "- pack sha256: \`$(sha256sum dist/VoiceChanger-Converter-Pack-"$VERSION"-windows-x64.zip | cut -d' ' -f1)\`" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "- dry run: $DRY_RUN" >> "$GITHUB_STEP_SUMMARY"
