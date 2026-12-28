@@ -179,7 +179,7 @@ The feature needs the exe folder to be writable and internet access to GitHub; `
 The Converter tab's `.pth` conversion needs Python + PyTorch, which are **not** part of `voicechanger.exe`. `tools/build_converter_pack.py` assembles the optional pack zip (Python embeddable + torch CPU + numpy/scipy/onnx + `tools/converter/`) from a Windows x64 Python that has those packages installed, plus the python.org embeddable zip:
 
 ```powershell
-python tools\build_converter_pack.py --embed-zip python-3.14.2-embed-amd64.zip --out dist\VoiceChanger-Converter-Pack-0.8.0-beta.1-windows-x64.zip
+python tools\build_converter_pack.py --embed-zip python-3.14.2-embed-amd64.zip --out dist\VoiceChanger-Converter-Pack-0.8.0-beta.2-windows-x64.zip
 ```
 
 The resulting size and SHA-256 are pinned in `crates/vc-app/src/converter.rs` (`PACK_SIZE`, `PACK_SHA256`) and the zip is attached to the GitHub release. At runtime the app downloads and verifies it into `%APPDATA%\VoiceChanger\converter\`, extracts it and runs `python\python.exe convert_pth.py --input <voice.pth> --output <generator.onnx> --meta <meta.json>` in a background thread (`CREATE_NO_WINDOW`), then installs `generator.onnx` + `rvc.json` under `models\rvc\<id>\`.

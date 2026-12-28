@@ -16,7 +16,7 @@ Run this script with a Python that has the same versions installed
 
   python tools/build_converter_pack.py ^
       --embed-zip python-3.14.2-embed-amd64.zip ^
-      --out dist/VoiceChanger-Converter-Pack-0.8.0-beta.1-windows-x64.zip
+      --out dist/VoiceChanger-Converter-Pack-0.8.0-beta.2-windows-x64.zip
 
 The script copies the installed wheels' files from the current interpreter's
 site-packages (no network needed) and zips the result. Prints the zip size and
