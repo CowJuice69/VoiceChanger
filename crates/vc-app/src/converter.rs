@@ -11,6 +11,7 @@ use std::fs::{self, File};
 use std::io::{self, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::Deserialize;
 
@@ -47,15 +48,53 @@ pub fn pack_installed(data_dir: &Path) -> bool {
         && script_path(&dir).is_file()
 }
 
+/// Outcome of a converter pack download attempt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PackDownloadOutcome {
+    /// Download, extraction and final checks finished.
+    Installed,
+    /// The user cancelled; partial data is kept so a later call resumes.
+    Cancelled,
+}
+
+/// Full path of the converter pack zip inside the data folder.
+pub fn pack_zip_path(data_dir: &Path) -> PathBuf {
+    pack_dir(data_dir).join(PACK_FILE_NAME)
+}
+
+/// Bytes already downloaded for a paused converter pack: the `.part` size, or
+/// `PACK_SIZE` when the zip finished downloading and only extraction is left.
+pub fn pack_resume_bytes(data_dir: &Path) -> u64 {
+    let zip = pack_zip_path(data_dir);
+    let zip_len = fs::metadata(&zip).ok().map(|meta| meta.len());
+    let part_len = fs::metadata(vc_rvc::part_path(&zip))
+        .ok()
+        .map(|meta| meta.len());
+    resume_bytes(zip_len, part_len)
+}
+
+fn resume_bytes(zip_len: Option<u64>, part_len: Option<u64>) -> u64 {
+    if zip_len == Some(PACK_SIZE) && PACK_SIZE > 0 {
+        PACK_SIZE
+    } else {
+        part_len.unwrap_or(0).min(PACK_SIZE)
+    }
+}
+
 /// Downloads and extracts the converter pack into `<data_dir>/converter`.
 ///
 /// `progress(phase, done, total)` is called while downloading (and once with
 /// `total == 0` when extracting). The zip is verified against the pinned
 /// SHA-256 and size before anything is extracted, then deleted.
+///
+/// The download is resumable and cancellable: setting `cancel` stops the
+/// transfer (or extraction) and returns `Ok(PackDownloadOutcome::Cancelled)`
+/// while keeping the partial zip (`.part`) so the next call resumes from it.
 pub fn download_and_extract_pack(
     data_dir: &Path,
+    cancel: &AtomicBool,
     progress: &mut dyn FnMut(&'static str, u64, u64),
-) -> Result<(), String> {
+) -> Result<PackDownloadOutcome, String> {
     if PACK_SIZE == 0 || PACK_SHA256.is_empty() {
         return Err("the converter pack is not configured in this build".to_string());
     }
@@ -63,32 +102,64 @@ pub fn download_and_extract_pack(
     fs::create_dir_all(&dir)
         .map_err(|err| format!("could not create {}: {err}", dir.display()))?;
     let _ = fs::remove_file(dir.join(INSTALLED_MARKER));
-    let zip_path = dir.join(PACK_FILE_NAME);
-    let _ = fs::remove_file(&zip_path);
+    let zip_path = pack_zip_path(data_dir);
+    let is_cancelled = || cancel.load(Ordering::Relaxed);
 
-    vc_rvc::download_verified(PACK_URL, &zip_path, PACK_SHA256, PACK_SIZE, &mut |done, total| {
-        progress("Downloading converter pack", done, total);
-    })
-    .map_err(|err| err.to_string())?;
+    // A complete zip left by an interrupted extraction is verified and reused.
+    let zip_ready = fs::metadata(&zip_path).ok().map(|meta| meta.len()) == Some(PACK_SIZE)
+        && vc_rvc::verify_file(&zip_path, PACK_SHA256);
+    if !zip_ready {
+        if is_cancelled() {
+            return Ok(PackDownloadOutcome::Cancelled);
+        }
+        let result = vc_rvc::download_verified_with(
+            PACK_URL,
+            &zip_path,
+            PACK_SHA256,
+            PACK_SIZE,
+            Some(cancel),
+            &mut |done, total| {
+                progress("Downloading converter pack", done, total);
+            },
+        );
+        match result {
+            Ok(()) => {}
+            Err(_) if is_cancelled() => return Ok(PackDownloadOutcome::Cancelled),
+            Err(err) => return Err(err.to_string()),
+        }
+    }
+    if is_cancelled() {
+        return Ok(PackDownloadOutcome::Cancelled);
+    }
 
     progress("Extracting converter pack", 0, 0);
-    let result = extract_zip(&zip_path, &dir);
+    match extract_zip(&zip_path, &dir, cancel)? {
+        true => {}
+        false => return Ok(PackDownloadOutcome::Cancelled),
+    }
     let _ = fs::remove_file(&zip_path);
-    result?;
 
     if !python_exe(&dir).is_file() || !script_path(&dir).is_file() {
         return Err("the converter pack is incomplete (missing python/ or convert_pth.py)".into());
     }
     fs::write(dir.join(INSTALLED_MARKER), format!("{PACK_SHA256}\n"))
         .map_err(|err| format!("could not mark the converter pack as installed: {err}"))?;
-    Ok(())
+    Ok(PackDownloadOutcome::Installed)
 }
 
-fn extract_zip(zip_path: &Path, dest: &Path) -> Result<(), String> {
+/// Extracts `zip_path` into `dest`. Returns `Ok(false)` when cancelled between
+/// entries (the zip is kept so the extraction can be retried).
+fn extract_zip(zip_path: &Path, dest: &Path, cancel: &AtomicBool) -> Result<bool, String> {
+    if cancel.load(Ordering::Relaxed) {
+        return Ok(false);
+    }
     let file = File::open(zip_path).map_err(|err| format!("could not open the converter pack: {err}"))?;
     let mut archive = zip::ZipArchive::new(BufReader::new(file))
         .map_err(|err| format!("invalid converter pack zip: {err}"))?;
     for index in 0..archive.len() {
+        if cancel.load(Ordering::Relaxed) {
+            return Ok(false);
+        }
         let mut entry = archive
             .by_index(index)
             .map_err(|err| format!("invalid converter pack entry: {err}"))?;
@@ -111,7 +182,7 @@ fn extract_zip(zip_path: &Path, dest: &Path) -> Result<(), String> {
         io::copy(&mut entry, &mut out_file)
             .map_err(|err| format!("could not extract {}: {err}", out_path.display()))?;
     }
-    Ok(())
+    Ok(true)
 }
 
 /// Metadata written by `convert_pth.py` next to the exported ONNX file.
@@ -488,9 +559,46 @@ mod tests {
             writer.finish().unwrap();
         }
         let dest = dir.join("out");
-        extract_zip(&zip_path, &dest).unwrap();
+        let cancel = AtomicBool::new(false);
+        assert!(extract_zip(&zip_path, &dest, &cancel).unwrap());
         assert_eq!(fs::read(dest.join("python").join("python.exe")).unwrap(), b"exe");
         assert_eq!(fs::read(dest.join("convert_pth.py")).unwrap(), b"script");
+
+        // A cancelled extraction stops before writing anything and reports it.
+        let dest2 = dir.join("out-cancelled");
+        let cancelled = AtomicBool::new(true);
+        assert!(!extract_zip(&zip_path, &dest2, &cancelled).unwrap());
+        assert!(!dest2.join("convert_pth.py").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pack_resume_bytes_and_cancelled_download() {
+        // Pure resume arithmetic: a full-size zip means only extraction is left.
+        assert_eq!(resume_bytes(None, None), 0);
+        assert_eq!(resume_bytes(None, Some(4_000)), 4_000);
+        assert_eq!(resume_bytes(Some(10), Some(4_000)), 4_000);
+        assert_eq!(resume_bytes(Some(PACK_SIZE), None), PACK_SIZE);
+        assert_eq!(resume_bytes(None, Some(PACK_SIZE + 99)), PACK_SIZE);
+
+        let dir = temp_dir("resume");
+        assert_eq!(pack_resume_bytes(&dir), 0);
+        let zip = pack_zip_path(&dir);
+        fs::create_dir_all(pack_dir(&dir)).unwrap();
+        let part = vc_rvc::part_path(&zip);
+        fs::write(&part, vec![0u8; 1_500]).unwrap();
+        assert_eq!(pack_resume_bytes(&dir), 1_500);
+        fs::write(&zip, vec![0u8; 10]).unwrap();
+        // Tiny (incomplete) zip is ignored; the .part still counts.
+        assert_eq!(pack_resume_bytes(&dir), 1_500);
+
+        // An already-cancelled download returns immediately without network.
+        let cancel = AtomicBool::new(true);
+        let mut called = false;
+        let outcome = download_and_extract_pack(&dir, &cancel, &mut |_, _, _| called = true).unwrap();
+        assert_eq!(outcome, PackDownloadOutcome::Cancelled);
+        assert!(!called);
+        assert!(part.exists());
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -498,13 +606,15 @@ mod tests {
     #[ignore = "network: downloads the ~212 MB converter pack from the GitHub release"]
     fn downloads_and_extracts_pack_from_release() {
         let dir = temp_dir("pack-net");
+        let cancel = AtomicBool::new(false);
         let mut last = 0u64;
-        download_and_extract_pack(&dir, &mut |phase, done, _total| {
+        let outcome = download_and_extract_pack(&dir, &cancel, &mut |phase, done, _total| {
             if phase == "Downloading converter pack" && done > last {
                 last = done;
             }
         })
         .unwrap();
+        assert_eq!(outcome, PackDownloadOutcome::Installed);
         assert!(pack_installed(&dir));
         let pack = pack_dir(&dir);
         assert!(python_exe(&pack).is_file());

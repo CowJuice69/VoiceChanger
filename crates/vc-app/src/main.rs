@@ -6,6 +6,7 @@
 
 mod converter;
 mod i18n;
+mod tray;
 mod ui_kit;
 mod updater;
 
@@ -13,13 +14,14 @@ use i18n::Lang;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
+use tray::{Tray, TrayCommand};
 use vc_audio::{AudioEngine, EngineOptions, RvcEngineOptions, SharedAudio};
 use vc_cable::CableEndpoints;
 use vc_dsp::{DspParams, estimate_dsp_latency_ms};
@@ -54,24 +56,62 @@ const HOTKEY_CODES: [Code; HOTKEY_PRESET_SLOTS] = [
 /// or plugged headsets).
 const DEVICE_REFRESH_INTERVAL: Duration = Duration::from_secs(3);
 
+/// Default window inner size and minimum allowed size (logical points).
+const DEFAULT_WINDOW_SIZE: [f32; 2] = [880.0, 1000.0];
+const MIN_WINDOW_SIZE: [f32; 2] = [660.0, 720.0];
+
+/// Saved inner window size clamped to sane values (fallback: default size).
+fn saved_window_size(size: Option<[f32; 2]>) -> egui::Vec2 {
+    match size {
+        Some([width, height])
+            if width.is_finite()
+                && height.is_finite()
+                && width > 0.0
+                && height > 0.0 =>
+        {
+            egui::vec2(
+                width.clamp(MIN_WINDOW_SIZE[0], 16_000.0),
+                height.clamp(MIN_WINDOW_SIZE[1], 16_000.0),
+            )
+        }
+        _ => egui::vec2(DEFAULT_WINDOW_SIZE[0], DEFAULT_WINDOW_SIZE[1]),
+    }
+}
+
+/// Saved window outer position in logical points (ignored when invalid).
+fn saved_window_pos(pos: Option<[f32; 2]>) -> Option<egui::Pos2> {
+    match pos {
+        Some([x, y]) if x.is_finite() && y.is_finite() && x.abs() <= 16_000.0 && y.abs() <= 16_000.0 => {
+            Some(egui::pos2(x, y))
+        }
+        _ => None,
+    }
+}
+
 fn main() -> eframe::Result {
+    let data_dir = default_data_dir();
+    let settings = load_settings(&data_dir);
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size(saved_window_size(settings.window_size))
+        .with_min_inner_size(MIN_WINDOW_SIZE)
+        .with_icon(Arc::new(egui::IconData {
+            rgba: WINDOW_ICON_RGBA.to_vec(),
+            width: WINDOW_ICON_SIZE,
+            height: WINDOW_ICON_SIZE,
+        }));
+    if let Some(pos) = saved_window_pos(settings.window_pos) {
+        viewport = viewport.with_position(pos);
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([820.0, 944.0])
-            .with_min_inner_size([660.0, 720.0])
-            .with_icon(Arc::new(egui::IconData {
-                rgba: WINDOW_ICON_RGBA.to_vec(),
-                width: WINDOW_ICON_SIZE,
-                height: WINDOW_ICON_SIZE,
-            })),
+        viewport,
         ..Default::default()
     };
     eframe::run_native(
         "VoiceChanger",
         options,
-        Box::new(|cc| {
+        Box::new(move |cc| {
             ui_kit::install(&cc.egui_ctx);
-            Ok(Box::new(VoiceChangerApp::new()))
+            Ok(Box::new(VoiceChangerApp::new(settings, data_dir)))
         }),
     )
 }
@@ -136,6 +176,7 @@ fn open_folder(path: &std::path::Path) {
 enum HotkeyAction {
     Preset(usize),
     ToggleMonitor,
+    ToggleEngine,
 }
 
 /// Tabs of the "Choose how your voice will sound" card.
@@ -178,8 +219,12 @@ struct ConvertedVoice {
 struct ConverterUi {
     pack_installed: bool,
     pack_downloading: bool,
+    /// True when cancellation was requested and the worker has not returned.
+    pack_cancelling: bool,
+    /// Cancellation flag of the running converter pack download worker.
+    pack_cancel: Arc<AtomicBool>,
     pack_progress: Arc<Mutex<(String, u64, u64)>>,
-    pack_rx: Option<Receiver<Result<(), String>>>,
+    pack_rx: Option<Receiver<Result<converter::PackDownloadOutcome, String>>>,
     file: Option<ConvFile>,
     name: String,
     license: String,
@@ -198,6 +243,8 @@ impl ConverterUi {
         Self {
             pack_installed: converter::pack_installed(data_dir),
             pack_downloading: false,
+            pack_cancelling: false,
+            pack_cancel: Arc::new(AtomicBool::new(false)),
             pack_progress: Arc::new(Mutex::new((String::new(), 0, 0))),
             pack_rx: None,
             file: None,
@@ -311,15 +358,30 @@ struct VoiceChangerApp {
     hotkey_manager: Option<GlobalHotKeyManager>,
     hotkey_actions: Vec<(u32, HotkeyAction)>,
     hotkeys_registered: usize,
+    /// System tray icon (None when it could not be created).
+    tray: Option<Tray>,
+    tray_error: Option<String>,
+    /// Whether closing the window hides it to the tray (keeps the engine on).
+    close_to_tray: bool,
+    /// Set when the user chose Quit, so the next close request exits normally.
+    quitting: bool,
+    /// Last window geometry reported by the OS (logical points).
+    window_size: Option<[f32; 2]>,
+    window_pos: Option<[f32; 2]>,
+    /// Pending "Test microphone" background capture.
+    mic_test_rx: Option<Receiver<Result<vc_audio::MicProbe, String>>>,
+    /// Active WAV recording of the processed voice.
+    recording: Option<vc_audio::Recording>,
+    recording_started: Option<Instant>,
+    /// Most recent finished recording.
+    last_recording: Option<vc_audio::RecordedFile>,
 }
 
 impl VoiceChangerApp {
-    fn new() -> Self {
+    fn new(settings: AppSettings, data_dir: std::path::PathBuf) -> Self {
         // Remove the previous executable left behind by an in-app update.
         updater::cleanup_old_exe();
-        let data_dir = default_data_dir();
         let presets = load_presets(&data_dir);
-        let settings = load_settings(&data_dir);
         let lang = Lang::from_code(settings.language.as_deref());
 
         // Neural models: the built-in demo is (re)written on start; user models
@@ -434,10 +496,21 @@ impl VoiceChangerApp {
             if manager.register(monitor_hotkey).is_ok() {
                 hotkey_actions.push((monitor_hotkey.id(), HotkeyAction::ToggleMonitor));
             }
+            let engine_hotkey = HotKey::new(Some(modifiers), Code::KeyV);
+            if manager.register(engine_hotkey).is_ok() {
+                hotkey_actions.push((engine_hotkey.id(), HotkeyAction::ToggleEngine));
+            }
             hotkey_manager = Some(manager);
         }
         let hotkeys_registered = hotkey_actions.len();
 
+        let (tray, tray_error) = match Tray::new(lang) {
+            Ok(tray) => (Some(tray), None),
+            Err(err) => (None, Some(err)),
+        };
+        let close_to_tray = settings.close_to_tray.unwrap_or(true);
+        let window_size = settings.window_size;
+        let window_pos = settings.window_pos;
         let mut app = Self {
             shared,
             voice_tab,
@@ -487,6 +560,16 @@ impl VoiceChangerApp {
             hotkey_manager,
             hotkey_actions,
             hotkeys_registered,
+            tray,
+            tray_error,
+            close_to_tray,
+            quitting: false,
+            window_size,
+            window_pos,
+            mic_test_rx: None,
+            recording: None,
+            recording_started: None,
+            last_recording: None,
         };
         app.refresh_devices();
         if app.hotkey_manager.is_none() {
@@ -523,6 +606,9 @@ impl VoiceChangerApp {
             rvc_chunk_ms: self.rvc_chunk_ms,
             language: Some(self.lang.code().to_string()),
             noise_suppression: Some(self.noise_suppression),
+            close_to_tray: Some(self.close_to_tray),
+            window_size: self.window_size,
+            window_pos: self.window_pos,
             current: Preset::from_dsp("current", &self.params),
         };
         if let Err(err) = save_settings(&self.data_dir, &settings) {
@@ -685,21 +771,256 @@ impl VoiceChangerApp {
                     self.notice = Some(format!("Hotkey → preset \"{name}\""));
                 }
                 HotkeyAction::Preset(_) => {}
-                HotkeyAction::ToggleMonitor => {
-                    self.monitor = !self.monitor;
-                    self.shared.monitor.store(self.monitor, Ordering::Relaxed);
-                    self.mark_dirty();
-                    let l = self.lang;
-                    self.notice = Some(if l.is_pt() {
+                HotkeyAction::ToggleMonitor => self.toggle_monitor(),
+                HotkeyAction::ToggleEngine => self.toggle_engine(),
+            }
+        }
+    }
+
+    /// Turns the output (monitor) on/off and records the change. Used by the
+    /// Ctrl+Alt+M hotkey (emergency mute) and the tray menu.
+    fn toggle_monitor(&mut self) {
+        self.monitor = !self.monitor;
+        self.shared.monitor.store(self.monitor, Ordering::Relaxed);
+        self.mark_dirty();
+        let l = self.lang;
+        self.notice = Some(if self.monitor {
+            l.t("Hotkey → output enabled", "Hotkey → saída ativada").to_string()
+        } else {
+            l.t("Hotkey → output muted", "Hotkey → saída silenciada").to_string()
+        });
+    }
+
+    /// Turns the engine on/off (or cancels a pending load). Used by the
+    /// Ctrl+Alt+V hotkey and the tray menu.
+    fn toggle_engine(&mut self) {
+        let l = self.lang;
+        if self.is_engine_active() {
+            self.stop_engine();
+            self.notice = Some(
+                l.t("Hotkey → VoiceChanger off", "Hotkey → VoiceChanger desligado")
+                    .to_string(),
+            );
+        } else {
+            self.start_engine();
+            if self.engine_start_rx.is_some() {
+                self.notice = Some(
+                    l.t(
+                        "Hotkey → turning VoiceChanger on…",
+                        "Hotkey → ligando o VoiceChanger…",
+                    )
+                    .to_string(),
+                );
+            }
+        }
+    }
+
+    /// Handles system tray clicks/menu commands and keeps the menu labels and
+    /// tooltip in sync with the current state.
+    fn process_tray(&mut self, ctx: &egui::Context) {
+        let commands = self.tray.as_ref().map(Tray::poll).unwrap_or_default();
+        for command in commands {
+            match command {
+                TrayCommand::Show => self.show_window(ctx),
+                TrayCommand::ToggleEngine => self.toggle_engine(),
+                TrayCommand::ToggleOutput => self.toggle_monitor(),
+                TrayCommand::Quit => {
+                    self.quitting = true;
+                    self.finish_recording(false);
+                    self.persist_settings();
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+        }
+        let running = self.engine.is_some();
+        let starting = self.engine_start_rx.is_some();
+        if let Some(tray) = self.tray.as_mut() {
+            tray.update(self.lang, running, starting, self.monitor);
+        }
+    }
+
+    /// Restores the main window from the tray.
+    fn show_window(&mut self, ctx: &egui::Context) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        ctx.request_repaint();
+    }
+
+    /// Persists the window geometry reported by the OS (ignored while the
+    /// window is hidden or minimized).
+    fn track_window_geometry(&mut self, ctx: &egui::Context) {
+        let (inner, outer, minimized, visible) = ctx.input(|input| {
+            let viewport = input.viewport();
+            (
+                viewport.inner_rect,
+                viewport.outer_rect,
+                viewport.minimized,
+                viewport.visible(),
+            )
+        });
+        if visible == Some(false) || minimized == Some(true) {
+            return;
+        }
+        if let Some(inner) = inner {
+            let size = [inner.width(), inner.height()];
+            if size.iter().all(|value| value.is_finite())
+                && size[0] > 0.0
+                && size[1] > 0.0
+                && self.window_size.is_none_or(|old| {
+                    (old[0] - size[0]).abs() > 0.5 || (old[1] - size[1]).abs() > 0.5
+                })
+            {
+                self.window_size = Some(size);
+                self.mark_dirty();
+            }
+        }
+        if let Some(outer) = outer {
+            let pos = [outer.min.x, outer.min.y];
+            if pos.iter().all(|value| value.is_finite())
+                && self.window_pos.is_none_or(|old| {
+                    (old[0] - pos[0]).abs() > 0.5 || (old[1] - pos[1]).abs() > 0.5
+                })
+            {
+                self.window_pos = Some(pos);
+                self.mark_dirty();
+            }
+        }
+    }
+
+    /// Starts a 2-second background microphone level test (no playback).
+    fn start_mic_test(&mut self) {
+        if self.mic_test_rx.is_some() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.mic_test_rx = Some(rx);
+        let _ = std::thread::Builder::new()
+            .name("vc-mic-test".to_string())
+            .spawn(move || {
+                let _ = tx.send(vc_audio::test_microphone(Duration::from_secs(2)));
+            });
+        let l = self.lang;
+        self.notice = Some(
+            l.t(
+                "Listening to the microphone for 2 seconds — say something…",
+                "Ouvindo o microfone por 2 segundos — fale algo…",
+            )
+            .to_string(),
+        );
+    }
+
+    fn poll_mic_test(&mut self) {
+        let Some(rx) = self.mic_test_rx.take() else {
+            return;
+        };
+        let l = self.lang;
+        match rx.try_recv() {
+            Ok(Ok(probe)) => {
+                let device = probe.device_name.clone();
+                let peak = probe.peak_db;
+                let rms = probe.rms_db;
+                self.notice = Some(if peak <= -70.0 {
+                    if l.is_pt() {
                         format!(
-                            "Hotkey → saída {}",
-                            if self.monitor { "ativada" } else { "desativada" }
+                            "Microfone \"{device}\": sinal quase nulo (pico {peak:.1} dBFS, RMS {rms:.1} dBFS) — verifique se o microfone está mudo e se o Windows está usando o dispositivo certo."
                         )
                     } else {
                         format!(
-                            "Hotkey → output {}",
-                            if self.monitor { "on" } else { "off" }
+                            "Microphone \"{device}\": almost no signal (peak {peak:.1} dBFS, RMS {rms:.1} dBFS) — check that the mic is not muted and Windows is using the right device."
                         )
+                    }
+                } else if l.is_pt() {
+                    format!(
+                        "Microfone \"{device}\" funcionando: pico {peak:.1} dBFS, RMS {rms:.1} dBFS."
+                    )
+                } else {
+                    format!(
+                        "Microphone \"{device}\" is working: peak {peak:.1} dBFS, RMS {rms:.1} dBFS."
+                    )
+                });
+            }
+            Ok(Err(err)) => {
+                self.notice = Some(if l.is_pt() {
+                    format!("Teste do microfone falhou: {err}")
+                } else {
+                    format!("Microphone test failed: {err}")
+                });
+            }
+            Err(TryRecvError::Empty) => self.mic_test_rx = Some(rx),
+            Err(TryRecvError::Disconnected) => {
+                self.notice = Some(
+                    l.t(
+                        "The microphone test stopped unexpectedly.",
+                        "O teste do microfone parou inesperadamente.",
+                    )
+                    .to_string(),
+                );
+            }
+        }
+    }
+
+    /// Starts recording the processed voice to a WAV file under
+    /// `<data_dir>/recordings/`.
+    fn start_recording(&mut self) {
+        let l = self.lang;
+        if self.recording.is_some() {
+            return;
+        }
+        let Some(engine) = self.engine.as_ref() else {
+            self.notice = Some(
+                l.t(
+                    "Turn on VoiceChanger first to record the processed voice.",
+                    "Ligue o VoiceChanger primeiro para gravar a voz processada.",
+                )
+                .to_string(),
+            );
+            return;
+        };
+        let sample_rate = engine.info.input_rate;
+        let path = vc_audio::unique_recording_path(&self.data_dir.join("recordings"));
+        match vc_audio::Recording::start(&self.shared, sample_rate, path) {
+            Ok(recording) => {
+                self.recording = Some(recording);
+                self.recording_started = Some(Instant::now());
+                self.notice = None;
+            }
+            Err(err) => {
+                self.notice = Some(if l.is_pt() {
+                    format!("Não foi possível iniciar a gravação: {err}")
+                } else {
+                    format!("Could not start recording: {err}")
+                });
+            }
+        }
+    }
+
+    /// Stops the active WAV recording and finalizes the file.
+    fn finish_recording(&mut self, announce: bool) {
+        let Some(recording) = self.recording.take() else {
+            return;
+        };
+        self.recording_started = None;
+        let l = self.lang;
+        match recording.stop() {
+            Ok(done) => {
+                if announce {
+                    let path = done.path.display().to_string();
+                    let secs = done.duration_secs();
+                    self.notice = Some(if l.is_pt() {
+                        format!("Gravação salva: {path} ({secs:.1} s)")
+                    } else {
+                        format!("Recording saved: {path} ({secs:.1} s)")
+                    });
+                }
+                self.last_recording = Some(done);
+            }
+            Err(err) => {
+                if announce {
+                    self.notice = Some(if l.is_pt() {
+                        format!("Falha ao salvar a gravação: {err}")
+                    } else {
+                        format!("Failed to save the recording: {err}")
                     });
                 }
             }
@@ -876,6 +1197,8 @@ impl VoiceChangerApp {
     }
 
     fn stop_engine(&mut self) {
+        // Keep the WAV recording complete when the engine is turned off.
+        self.finish_recording(true);
         self.engine_request = self.engine_request.wrapping_add(1);
         self.engine_start_rx = None;
         self.engine_starting_ai = false;
@@ -1021,7 +1344,7 @@ impl VoiceChangerApp {
                 "Escolha como sua voz vai soar"
             ),
         );
-        ui.add_space(8.0);
+        ui.add_space(6.0);
 
         ui_kit::card_frame().show(ui, |ui| {
             // Segmented tab strip with speed badges.
@@ -1191,6 +1514,9 @@ impl VoiceChangerApp {
             return;
         }
         self.conv.pack_downloading = true;
+        self.conv.pack_cancelling = false;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.conv.pack_cancel = cancel.clone();
         self.conv.error = None;
         self.conv.status = None;
         if let Ok(mut progress) = self.conv.pack_progress.lock() {
@@ -1207,12 +1533,15 @@ impl VoiceChangerApp {
         let _ = std::thread::Builder::new()
             .name("vc-converter-pack".to_string())
             .spawn(move || {
-                let result =
-                    converter::download_and_extract_pack(&data_dir, &mut |phase, done, total| {
+                let result = converter::download_and_extract_pack(
+                    &data_dir,
+                    &cancel,
+                    &mut |phase, done, total| {
                         if let Ok(mut slot) = progress.lock() {
                             *slot = (phase.to_string(), done, total);
                         }
-                    });
+                    },
+                );
                 let _ = tx.send(result);
             });
     }
@@ -1222,11 +1551,12 @@ impl VoiceChangerApp {
             match rx.try_recv() {
                 Ok(result) => {
                     self.conv.pack_downloading = false;
+                    self.conv.pack_cancelling = false;
                     if let Ok(mut progress) = self.conv.pack_progress.lock() {
                         *progress = (String::new(), 0, 0);
                     }
                     match result {
-                        Ok(()) => {
+                        Ok(converter::PackDownloadOutcome::Installed) => {
                             self.conv.pack_installed = true;
                             self.conv.error = None;
                             self.conv.status = Some(
@@ -1238,12 +1568,24 @@ impl VoiceChangerApp {
                                 .to_string(),
                             );
                         }
+                        Ok(converter::PackDownloadOutcome::Cancelled) => {
+                            self.conv.error = None;
+                            self.conv.status = Some(
+                                lt!(
+                                    self.lang,
+                                    "Download paused. Resume to continue from where it stopped.",
+                                    "Download pausado. Retome para continuar de onde parou."
+                                )
+                                .to_string(),
+                            );
+                        }
                         Err(err) => self.conv.error = Some(err),
                     }
                 }
                 Err(TryRecvError::Empty) => self.conv.pack_rx = Some(rx),
                 Err(TryRecvError::Disconnected) => {
                     self.conv.pack_downloading = false;
+                    self.conv.pack_cancelling = false;
                     self.conv.error = Some(
                         lt!(
                             self.lang,
@@ -1560,6 +1902,7 @@ impl VoiceChangerApp {
                             ),
                         );
                         ui.add_space(4.0);
+                        let resume_bytes = converter::pack_resume_bytes(&self.data_dir);
                         if self.conv.pack_downloading {
                             ui.horizontal(|ui| {
                                 ui.spinner();
@@ -1584,18 +1927,57 @@ impl VoiceChangerApp {
                                     ui.add(egui::ProgressBar::new(frac));
                                 }
                             }
-                        } else if ui
-                            .button(
-                                egui::RichText::new(lf!(
+                            ui.add_space(4.0);
+                            if self.conv.pack_cancelling {
+                                ui_kit::hint_text(
+                                    ui,
+                                    lt!(
+                                        l,
+                                        "Cancelling… keeping the partial download",
+                                        "Cancelando… mantendo o download parcial"
+                                    ),
+                                );
+                            } else if ui
+                                .button(lt!(l, "Cancel download", "Cancelar download"))
+                                .clicked()
+                            {
+                                self.conv.pack_cancel.store(true, Ordering::Relaxed);
+                                self.conv.pack_cancelling = true;
+                            }
+                        } else {
+                            let resume_mb = resume_bytes as f64 / 1_000_000.0;
+                            let total_mb = converter::PACK_SIZE as f64 / 1_000_000.0;
+                            let label = if resume_bytes > 0 {
+                                lf!(
+                                    l,
+                                    "Resume converter pack download ({resume_mb:.0} / {total_mb:.0} MB)",
+                                    "Retomar download do pacote conversor ({resume_mb:.0} / {total_mb:.0} MB)"
+                                )
+                            } else {
+                                lf!(
                                     l,
                                     "Download converter pack ({pack_mb})",
                                     "Baixar pacote conversor ({pack_mb})"
-                                ))
-                                .font(ui_kit::semibold(13.0)),
-                            )
-                            .clicked()
-                        {
-                            self.start_pack_download();
+                                )
+                            };
+                            if ui
+                                .button(
+                                    egui::RichText::new(label).font(ui_kit::semibold(13.0)),
+                                )
+                                .clicked()
+                            {
+                                self.start_pack_download();
+                            }
+                            if resume_bytes > 0 {
+                                ui_kit::hint_text(
+                                    ui,
+                                    lt!(
+                                        l,
+                                        "A partial download was kept — it resumes where it stopped.",
+                                        "Um download parcial foi mantido — ele continua de onde parou."
+                                    ),
+                                );
+                            }
                         }
                     } else {
                         self.ui_converter_fields(ui);
@@ -3076,8 +3458,8 @@ impl VoiceChangerApp {
             .inner_margin(egui::Margin {
                 left: 26,
                 right: 26,
-                top: 12,
-                bottom: 8,
+                top: 8,
+                bottom: 6,
             })
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
@@ -3407,30 +3789,13 @@ impl VoiceChangerApp {
         }
     }
 
-    fn ui_primary_action(&mut self, ui: &mut egui::Ui) {
-        let l = self.lang;
-        let running = self.engine.is_some();
-        let starting = self.engine_start_rx.is_some();
-        let label = if starting {
-            lt!(l, "Cancel loading", "Cancelar carregamento")
-        } else if running {
-            lt!(l, "Turn Off VoiceChanger", "Desligar VoiceChanger")
-        } else {
-            lt!(l, "Turn On VoiceChanger", "Ligar VoiceChanger")
-        };
-        if ui_kit::primary_button(ui, label, running || starting, true).clicked() {
-            if running || starting {
-                self.stop_engine();
-            } else {
-                self.start_engine();
-            }
-        }
-        ui.add_space(4.0);
-
-        // Friendly status line below the primary button.
+    /// Builds the status line shown under the primary button.
+    fn status_job(&self, ui: &egui::Ui, l: Lang) -> egui::text::LayoutJob {
         let plain = ui_kit::fmt(ui_kit::regular(12.0), ui_kit::TEXT_2);
         let sep = ui_kit::fmt(ui_kit::regular(12.0), egui::Color32::from_rgb(79, 91, 103));
         let strong = ui_kit::fmt(ui_kit::semibold(12.0), ui_kit::ACCENT_TEXT);
+        let starting = self.engine_start_rx.is_some();
+        let running = self.engine.is_some();
         let mut items: Vec<(String, egui::text::TextFormat)> = Vec::new();
         if starting {
             let text = if self.engine_starting_ai {
@@ -3519,14 +3884,103 @@ impl VoiceChangerApp {
             items.push((latency, plain.clone()));
         }
         let mut job = ui_kit::desc_job(ui.available_width());
-        job.halign = egui::Align::Center;
+        job.halign = egui::Align::LEFT;
         for (index, (text, format)) in items.into_iter().enumerate() {
             if index > 0 {
                 job.append("  ·  ", 0.0, sep.clone());
             }
             job.append(&text, 0.0, format);
         }
-        ui.add(egui::Label::new(job).selectable(false));
+        job
+    }
+
+    /// Quick tools laid out right-to-left: Record WAV (rightmost) and Test microphone.
+    fn ui_tools(&mut self, ui: &mut egui::Ui) {
+        let l = self.lang;
+        ui.spacing_mut().item_spacing.x = 6.0;
+        if let Some(started) = self.recording_started {
+            let secs = started.elapsed().as_secs_f32();
+            let label = lf!(l, "■ Stop ({secs:.1} s)", "■ Parar ({secs:.1} s)");
+            if ui
+                .button(egui::RichText::new(label).font(ui_kit::semibold(12.0)))
+                .clicked()
+            {
+                self.finish_recording(true);
+            }
+            ui.spinner();
+        } else {
+            let can_record = self.engine.is_some();
+            let response = ui
+                .add_enabled(
+                    can_record,
+                    egui::Button::new(
+                        egui::RichText::new(lt!(l, "● Record WAV", "● Gravar WAV"))
+                            .font(ui_kit::semibold(12.0)),
+                    ),
+                )
+                .on_disabled_hover_text(lt!(
+                    l,
+                    "Turn on VoiceChanger to record the processed voice.",
+                    "Ligue o VoiceChanger para gravar a voz processada."
+                ));
+            if response.clicked() {
+                self.start_recording();
+            }
+        }
+        if self.mic_test_rx.is_some() {
+            ui.spinner();
+            ui_kit::hint_text(ui, lt!(l, "Testing…", "Testando…"));
+        } else if ui
+            .button(
+                egui::RichText::new(lt!(l, "Test microphone", "Testar microfone"))
+                    .font(ui_kit::semibold(12.0)),
+            )
+            .clicked()
+        {
+            self.start_mic_test();
+        }
+    }
+
+    fn ui_primary_action(&mut self, ui: &mut egui::Ui) {
+        let l = self.lang;
+        let running = self.engine.is_some();
+        let starting = self.engine_start_rx.is_some();
+        let label = if starting {
+            lt!(l, "Cancel loading", "Cancelar carregamento")
+        } else if running {
+            lt!(l, "Turn Off VoiceChanger", "Desligar VoiceChanger")
+        } else {
+            lt!(l, "Turn On VoiceChanger", "Ligar VoiceChanger")
+        };
+        if ui_kit::primary_button(ui, label, running || starting, true).clicked() {
+            if running || starting {
+                self.stop_engine();
+            } else {
+                self.start_engine();
+            }
+        }
+        ui.add_space(4.0);
+
+        let job = self.status_job(ui, l);
+        let job_width = ui.painter().layout_job(job.clone()).size().x;
+        // Single row when the status text and the two tool buttons fit; on
+        // narrower windows the tools wrap to a second row.
+        if ui.available_width() >= job_width + 285.0 {
+            ui.horizontal(|ui| {
+                ui.add(egui::Label::new(job).selectable(false));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    self.ui_tools(ui);
+                });
+            });
+        } else {
+            ui.add(egui::Label::new(job).selectable(false));
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    self.ui_tools(ui);
+                });
+            });
+        }
 
         if let Some(notice) = &self.notice {
             ui.add_space(8.0);
@@ -3670,18 +4124,20 @@ impl VoiceChangerApp {
             .inner_margin(egui::Margin {
                 left: 26,
                 right: 26,
-                top: 10,
-                bottom: 12,
+                top: 8,
+                bottom: 10,
             })
             .show(ui, |ui| {
                 let (line, _) =
                     ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
                 ui.painter().rect_filled(line, 0.0, ui_kit::LINE);
-                ui.add_space(10.0);
+                ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     if ui_kit::advanced_toggle(ui, l, self.advanced_open).clicked() {
                         self.advanced_open = !self.advanced_open;
                     }
+                    ui.add_space(10.0);
+                    ui_kit::hint_text(ui, &format!("v{}", updater::CURRENT_VERSION));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         // Language switch stays visible on the right of the footer.
                         if let Some(code) = ui_kit::lang_toggle(ui, l.code()) {
@@ -3780,6 +4236,30 @@ impl VoiceChangerApp {
             self.shared.monitor.store(self.monitor, Ordering::Relaxed);
             self.mark_dirty();
         }
+        if self.tray.is_some() {
+            if ui
+                .checkbox(
+                    &mut self.close_to_tray,
+                    lt!(
+                        l,
+                        "Close window to the system tray (keeps the engine running)",
+                        "Fechar a janela para a bandeja do sistema (mantém o motor rodando)"
+                    ),
+                )
+                .changed()
+            {
+                self.mark_dirty();
+            }
+        } else if let Some(err) = &self.tray_error {
+            ui_kit::hint_text(
+                ui,
+                &lf!(
+                    l,
+                    "System tray icon unavailable: {err}",
+                    "Ícone da bandeja indisponível: {err}"
+                ),
+            );
+        }
         if let Some(engine) = &self.engine {
             let i = &engine.info;
             ui_kit::hint_text(
@@ -3832,19 +4312,46 @@ impl VoiceChangerApp {
             ui,
             &lf!(
                 l,
-                "Global hotkeys: Ctrl+Alt+1…8 = presets, Ctrl+Alt+M = toggle output ({registered} registered).",
-                "Atalhos globais: Ctrl+Alt+1…8 = presets, Ctrl+Alt+M = ativar/desativar saída ({registered} registrados)."
+                "Global hotkeys: Ctrl+Alt+1…8 = presets, Ctrl+Alt+V = turn on/off, Ctrl+Alt+M = mute/unmute output ({registered} registered).",
+                "Atalhos globais: Ctrl+Alt+1…8 = presets, Ctrl+Alt+V = ligar/desligar, Ctrl+Alt+M = silenciar/reativar saída ({registered} registrados)."
             ),
         );
         let data_dir = self.data_dir.display().to_string();
-        ui_kit::hint_text(
-            ui,
-            &lf!(
-                l,
-                "Your data is stored in {data_dir}.",
-                "Seus dados ficam em {data_dir}."
-            ),
-        );
+        let last_recording = self.last_recording.as_ref().map(|last| {
+            let name = last
+                .path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("recording.wav")
+                .to_string();
+            (name, last.duration_secs())
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui_kit::hint_text(
+                ui,
+                &lf!(
+                    l,
+                    "Your data is stored in {data_dir}.",
+                    "Seus dados ficam em {data_dir}."
+                ),
+            );
+            if ui
+                .button(lt!(l, "Open recordings folder", "Abrir pasta de gravações"))
+                .clicked()
+            {
+                open_folder(&self.data_dir.join("recordings"));
+            }
+            if let Some((name, secs)) = last_recording {
+                ui_kit::hint_text(
+                    ui,
+                    &lf!(
+                        l,
+                        "Last recording: {name} ({secs:.1} s)",
+                        "Última gravação: {name} ({secs:.1} s)"
+                    ),
+                );
+            }
+        });
         ui.add_space(6.0);
         let current = updater::CURRENT_VERSION;
         ui.horizontal_wrapped(|ui| {
@@ -4041,11 +4548,22 @@ impl VoiceChangerApp {
     }
 }
 
-impl eframe::App for VoiceChangerApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+impl VoiceChangerApp {
+    /// Draws the whole app UI (shared by eframe and the headless screenshot test).
+    fn draw(&mut self, ui: &mut egui::Ui) {
         ui.ctx().request_repaint_after(Duration::from_millis(50));
 
+        // The close button hides the window to the tray (engine keeps running)
+        // unless the user chose Quit or disabled the tray option.
+        let close_requested = ui.ctx().input(|input| input.viewport().close_requested());
+        if close_requested && !self.quitting && self.close_to_tray && self.tray.is_some() {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        }
+        self.process_tray(ui.ctx());
         self.process_hotkeys();
+        self.poll_mic_test();
+        self.track_window_geometry(ui.ctx());
         self.poll_cable_install();
         self.poll_base_check();
         self.poll_base_download();
@@ -4098,17 +4616,55 @@ impl eframe::App for VoiceChangerApp {
                             })
                             .show(ui, |ui| {
                                 self.ui_step_voice(ui);
-                                ui.add_space(12.0);
+                                ui.add_space(10.0);
                                 self.ui_step_output(ui);
-                                ui.add_space(12.0);
+                                ui.add_space(10.0);
                                 self.ui_primary_action(ui);
                             });
                         self.ui_footer(ui);
                     });
             });
     }
+}
+
+impl eframe::App for VoiceChangerApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.draw(ui);
+    }
 
     fn on_exit(&mut self) {
+        self.finish_recording(false);
         self.persist_settings();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saved_window_geometry_is_sanitized() {
+        assert_eq!(saved_window_size(None), egui::vec2(880.0, 1000.0));
+        assert_eq!(
+            saved_window_size(Some([900.0, 1000.0])),
+            egui::vec2(900.0, 1000.0)
+        );
+        // Too small sizes are clamped to the minimum window size.
+        assert_eq!(
+            saved_window_size(Some([100.0, 50.0])),
+            egui::vec2(660.0, 720.0)
+        );
+        // Invalid values fall back to the default size.
+        assert_eq!(
+            saved_window_size(Some([f32::NAN, 900.0])),
+            egui::vec2(880.0, 1000.0)
+        );
+        assert_eq!(
+            saved_window_pos(Some([120.0, -40.0])),
+            Some(egui::pos2(120.0, -40.0))
+        );
+        assert_eq!(saved_window_pos(Some([f32::INFINITY, 10.0])), None);
+        assert_eq!(saved_window_pos(Some([20_000.0, 10.0])), None);
+        assert_eq!(saved_window_pos(None), None);
     }
 }

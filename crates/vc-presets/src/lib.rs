@@ -214,6 +214,14 @@ pub struct AppSettings {
     /// Whether RNNoise background noise suppression runs before the AI voice
     /// stage (`None` = enabled by default).
     pub noise_suppression: Option<bool>,
+    /// Whether the window close button hides the app to the system tray and
+    /// keeps the engine running (`None` = enabled by default when a tray icon
+    /// is available).
+    pub close_to_tray: Option<bool>,
+    /// Last inner window size in logical points (`[width, height]`).
+    pub window_size: Option<[f32; 2]>,
+    /// Last window outer position in logical points (`[x, y]`).
+    pub window_pos: Option<[f32; 2]>,
     /// Last parameters in use (keeps manual tweaks across restarts).
     pub current: Preset,
 }
@@ -430,6 +438,9 @@ mod tests {
             rvc_chunk_ms: Some(500),
             language: Some("pt".to_string()),
             noise_suppression: Some(false),
+            close_to_tray: Some(false),
+            window_size: Some([900.0, 1000.0]),
+            window_pos: Some([120.0, 80.0]),
             current: Preset {
                 name: "Radio".to_string(),
                 drive_db: 9.0,
@@ -447,11 +458,33 @@ mod tests {
         assert_eq!(loaded.neural_model.as_deref(), Some("demo"));
         assert_eq!(loaded.rvc_model.as_deref(), Some("woman1"));
         assert_eq!(loaded.noise_suppression, Some(false));
+        assert_eq!(loaded.close_to_tray, Some(false));
+        assert_eq!(loaded.window_size, Some([900.0, 1000.0]));
+        assert_eq!(loaded.window_pos, Some([120.0, 80.0]));
         assert_eq!(loaded.rvc_transpose, 3.0);
         assert_eq!(loaded.rvc_chunk_ms, Some(500));
         assert_eq!(loaded.language.as_deref(), Some("pt"));
         assert_eq!(loaded.current.drive_db, 9.0);
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_settings_without_window_fields_load_with_defaults() {
+        let dir = temp_dir("legacy-settings");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join(SETTINGS_FILE),
+            r#"{"monitor": true, "language": "en", "noise_suppression": false}"#,
+        )
+        .unwrap();
+        let loaded = load_settings(&dir);
+        assert!(loaded.monitor);
+        assert_eq!(loaded.language.as_deref(), Some("en"));
+        assert_eq!(loaded.window_size, None);
+        assert_eq!(loaded.window_pos, None);
+        assert_eq!(loaded.close_to_tray, None);
         let _ = fs::remove_dir_all(&dir);
     }
 

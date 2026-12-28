@@ -77,6 +77,18 @@ pub fn install(ctx: &egui::Context) {
             .or_default()
             .insert(0, "vc-segoe".to_owned());
     }
+    // Segoe UI Symbol supplies symbols missing from Segoe UI (✓, ⚠, ♥, ...).
+    if let Ok(bytes) = std::fs::read(r"C:\Windows\Fonts\seguisym.ttf") {
+        fonts.font_data.insert(
+            "vc-segoe-symbol".to_owned(),
+            Arc::new(egui::FontData::from_owned(bytes)),
+        );
+        fonts
+            .families
+            .entry(FontFamily::Proportional)
+            .or_default()
+            .push("vc-segoe-symbol".to_owned());
+    }
     let mut semibold_chain: Vec<String> = Vec::new();
     if let Ok(bytes) = std::fs::read(r"C:\Windows\Fonts\seguisb.ttf") {
         fonts.font_data.insert(
@@ -957,13 +969,11 @@ pub fn shortcuts_job(lang: Lang) -> LayoutJob {
     };
     let plain = fmt(regular(11.5), MUTED);
     job.append(" Ctrl+Alt+1…8 ", 0.0, kbd.clone());
-    job.append(" presets   ", 5.0, plain.clone());
+    job.append(" presets  ", 5.0, plain.clone());
+    job.append(" Ctrl+Alt+V ", 0.0, kbd.clone());
+    job.append(lang.t(" on/off  ", " ligar/desligar  "), 5.0, plain.clone());
     job.append(" Ctrl+Alt+M ", 0.0, kbd);
-    job.append(
-        lang.t(" toggle on/off", " ligar/desligar"),
-        5.0,
-        plain,
-    );
+    job.append(lang.t(" mute", " mudo"), 5.0, plain);
     job
 }
 

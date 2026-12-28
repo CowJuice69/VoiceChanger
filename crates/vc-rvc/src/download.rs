@@ -6,9 +6,10 @@
 //! place voice packs under `<models_root>/rvc/<id>/` with their own `rvc.json`
 //! declaring license and consent.
 
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use sha2::{Digest, Sha256};
 
@@ -103,9 +104,18 @@ pub fn base_models_ready(shared_dir: &Path) -> bool {
         .all(|status| status.verified)
 }
 
+/// Temporary file used while downloading `dest` (`*.part`). It is kept when a
+/// download is cancelled or a network error interrupts it so the transfer can
+/// resume where it stopped, and deleted when verification fails.
+pub fn part_path(dest: &Path) -> PathBuf {
+    dest.with_extension("part")
+}
+
 /// Downloads `url` to `dest` via a `.part` temp file, verifying SHA-256 and
 /// size before replacing `dest`. `progress(downloaded, total)` is called
 /// periodically (every ~128 KiB).
+///
+/// This is the non-resumable wrapper around [`download_verified_with`].
 pub fn download_verified(
     url: &str,
     dest: &Path,
@@ -113,29 +123,125 @@ pub fn download_verified(
     expected_size: u64,
     progress: &mut dyn FnMut(u64, u64),
 ) -> Result<(), RvcError> {
+    download_verified_with(url, dest, expected_sha256, expected_size, None, progress)
+}
+
+/// Resumable, cancellable variant of [`download_verified`].
+///
+/// If a `.part` file from an earlier attempt exists it is hashed and the
+/// transfer continues from its length with an HTTP `Range` request (servers
+/// that ignore `Range` simply restart the download from zero). When `cancel`
+/// becomes `true` the transfer stops cleanly, keeping the `.part` file so a
+/// later call resumes from the same point. A SHA-256 or size mismatch discards
+/// the `.part` file.
+pub fn download_verified_with(
+    url: &str,
+    dest: &Path,
+    expected_sha256: &str,
+    expected_size: u64,
+    cancel: Option<&AtomicBool>,
+    progress: &mut dyn FnMut(u64, u64),
+) -> Result<(), RvcError> {
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|err| RvcError::new(format!("failed to create {}: {err}", parent.display())))?;
     }
-    let part = dest.with_extension("part");
-    let response = ureq::get(url)
-        .call()
-        .map_err(|err| RvcError::new(format!("failed to download {url}: {err}")))?;
-    let total = response
-        .header("Content-Length")
-        .and_then(|value| value.parse::<u64>().ok())
-        .unwrap_or(expected_size);
-    let mut reader = response.into_reader();
-    let mut file = File::create(&part)
-        .map_err(|err| RvcError::new(format!("failed to create {}: {err}", part.display())))?;
+    let part = part_path(dest);
+    let is_cancelled = || cancel.is_some_and(|flag| flag.load(Ordering::Relaxed));
+
+    // Hash any partial data so the checksum covers the resumed transfer too.
     let mut hasher = Sha256::new();
-    let mut buf = [0u8; 128 * 1024];
-    let mut downloaded = 0u64;
-    let result: Result<(), RvcError> = (|| {
+    let mut offset = 0u64;
+    if part.is_file() {
+        let mut existing = File::open(&part)
+            .map_err(|err| RvcError::new(format!("failed to open {}: {err}", part.display())))?;
+        let mut buf = [0u8; 128 * 1024];
         loop {
-            let n = reader
-                .read(&mut buf)
-                .map_err(|err| RvcError::new(format!("network error while downloading {url}: {err}")))?;
+            let n = existing.read(&mut buf).map_err(|err| {
+                RvcError::new(format!("failed to read {}: {err}", part.display()))
+            })?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+            offset += n as u64;
+        }
+    }
+    if expected_size > 0 && offset > expected_size {
+        let _ = std::fs::remove_file(&part);
+        hasher = Sha256::new();
+        offset = 0;
+    }
+    let mut downloaded = offset;
+
+    // A complete `.part` needs no (more) network: just verify and move it.
+    let already_complete = expected_size > 0 && downloaded == expected_size;
+    if !already_complete {
+        if is_cancelled() {
+            return Err(RvcError::new("download cancelled"));
+        }
+        let mut request = ureq::get(url);
+        if offset > 0 {
+            request = request.set("Range", &format!("bytes={offset}-"));
+        }
+        let response = request
+            .call()
+            .map_err(|err| RvcError::new(format!("failed to download {url}: {err}")))?;
+        let status = response.status();
+        let content_len = response
+            .header("Content-Length")
+            .and_then(|value| value.parse::<u64>().ok());
+        let mut append = false;
+        if offset > 0 {
+            if status == 206 {
+                let starts_at_offset = response
+                    .header("Content-Range")
+                    .map(|value| value.trim_start().starts_with(&format!("bytes {offset}-")))
+                    .unwrap_or(true);
+                if starts_at_offset {
+                    append = true;
+                } else {
+                    // Unexpected range: start over instead of corrupting the file.
+                    offset = 0;
+                    downloaded = 0;
+                    hasher = Sha256::new();
+                }
+            } else {
+                // The server ignored `Range` and sent the whole file again.
+                offset = 0;
+                downloaded = 0;
+                hasher = Sha256::new();
+            }
+        }
+        let total = match content_len {
+            Some(len) if append => offset + len,
+            Some(len) => len,
+            None => expected_size,
+        }
+        .max(expected_size)
+        .max(downloaded);
+        let mut file = if append {
+            OpenOptions::new().append(true).open(&part)
+        } else {
+            File::create(&part)
+        }
+        .map_err(|err| RvcError::new(format!("failed to create {}: {err}", part.display())))?;
+        let mut reader = response.into_reader();
+        let mut buf = [0u8; 128 * 1024];
+        loop {
+            if is_cancelled() {
+                let _ = file.flush();
+                return Err(RvcError::new("download cancelled"));
+            }
+            let n = match reader.read(&mut buf) {
+                Ok(n) => n,
+                Err(err) => {
+                    let _ = file.flush();
+                    return Err(RvcError::new(format!(
+                        "network error while downloading {url}: {err}"
+                    )));
+                }
+            };
             if n == 0 {
                 break;
             }
@@ -144,17 +250,12 @@ pub fn download_verified(
             })?;
             hasher.update(&buf[..n]);
             downloaded += n as u64;
-            progress(downloaded, total.max(expected_size));
+            progress(downloaded, total.max(downloaded));
         }
         file.flush()
             .map_err(|err| RvcError::new(format!("failed to write {}: {err}", part.display())))?;
-        Ok(())
-    })();
-    drop(file);
-    if let Err(err) = result {
-        let _ = std::fs::remove_file(&part);
-        return Err(err);
     }
+
     let actual: String = hasher
         .finalize()
         .iter()
@@ -212,6 +313,9 @@ pub fn ensure_base_models(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex};
+    use std::thread;
+
     use super::*;
 
     #[test]
@@ -265,5 +369,208 @@ mod tests {
         assert!(calls >= 1);
         assert!(verify_file(&dest, expected));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn sha256_of(data: &[u8]) -> String {
+        let mut hasher = Sha256::new();
+        hasher.update(data);
+        hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    }
+
+    /// Minimal HTTP server for `requests` sequential GET requests (no
+    /// keep-alive). Records each request head and optionally honors `Range`.
+    fn spawn_test_server(
+        body: Vec<u8>,
+        requests: usize,
+        honor_range: bool,
+    ) -> (String, Arc<Mutex<Vec<String>>>, thread::JoinHandle<()>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let seen_server = seen.clone();
+        let handle = thread::spawn(move || {
+            for _ in 0..requests {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut head = Vec::new();
+                let mut byte = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") {
+                    match socket.read(&mut byte) {
+                        Ok(1) => head.push(byte[0]),
+                        _ => break,
+                    }
+                }
+                let text = String::from_utf8_lossy(&head).to_string();
+                seen_server.lock().unwrap().push(text.clone());
+                let mut start = 0usize;
+                let mut has_range = false;
+                for line in text.lines() {
+                    let lower = line.to_ascii_lowercase();
+                    if let Some(rest) = lower.strip_prefix("range:")
+                        && let Some(spec) = rest.trim().strip_prefix("bytes=")
+                        && let Some(value) = spec.strip_suffix('-')
+                        && let Ok(parsed) = value.trim().parse::<usize>()
+                    {
+                        start = parsed;
+                        has_range = true;
+                    }
+                }
+                let (status, extra) = if honor_range && has_range && start < body.len() {
+                    (
+                        "206 Partial Content",
+                        format!(
+                            "Content-Range: bytes {start}-{}/{}\r\n",
+                            body.len() - 1,
+                            body.len()
+                        ),
+                    )
+                } else {
+                    start = 0;
+                    ("200 OK", "Accept-Ranges: bytes\r\n".to_string())
+                };
+                let slice = &body[start.min(body.len())..];
+                let header = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\n{extra}Connection: close\r\n\r\n",
+                    slice.len()
+                );
+                let _ = socket.write_all(header.as_bytes());
+                let _ = socket.write_all(slice);
+                let _ = socket.flush();
+            }
+        });
+        (format!("http://{addr}/file.bin"), seen, handle)
+    }
+
+    fn temp_file(tag: &str) -> (PathBuf, PathBuf, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("vc-rvc-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dest = dir.join("download.bin");
+        (dir, dest.clone(), part_path(&dest))
+    }
+
+    #[test]
+    fn resumed_download_uses_http_range() {
+        let body: Vec<u8> = (0..50_000u32).map(|i| (i * 17 % 251) as u8).collect();
+        let sha = sha256_of(&body);
+        let (dir, dest, part) = temp_file("resume");
+        std::fs::write(&part, &body[..12_345]).unwrap();
+        let (url, seen, handle) = spawn_test_server(body.clone(), 1, true);
+        let mut last_done = 0u64;
+        let mut total = 0u64;
+        download_verified_with(
+            &url,
+            &dest,
+            &sha,
+            body.len() as u64,
+            None,
+            &mut |done, t| {
+                last_done = done;
+                total = t;
+            },
+        )
+        .unwrap();
+        handle.join().unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), body);
+        assert!(!part.exists());
+        assert_eq!(last_done, body.len() as u64);
+        assert_eq!(total, body.len() as u64);
+        let request = seen.lock().unwrap()[0].to_ascii_lowercase();
+        assert!(request.contains("range: bytes=12345-"), "{request}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn complete_part_file_is_verified_without_network() {
+        let body: Vec<u8> = (0..4_000u32).map(|i| (i % 199) as u8).collect();
+        let sha = sha256_of(&body);
+        let (dir, dest, part) = temp_file("complete-part");
+        std::fs::write(&part, &body).unwrap();
+        // No server listens on port 1: success proves the network is skipped.
+        download_verified_with(
+            "http://127.0.0.1:1/unreachable",
+            &dest,
+            &sha,
+            body.len() as u64,
+            None,
+            &mut |_, _| panic!("progress must not be reported for a complete part"),
+        )
+        .unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), body);
+        assert!(!part.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cancelled_download_keeps_part_and_resumes() {
+        let body: Vec<u8> = (0..300_000u32).map(|i| (i * 31 % 251) as u8).collect();
+        let sha = sha256_of(&body);
+        let (dir, dest, part) = temp_file("cancel");
+        let (url, seen, handle) = spawn_test_server(body.clone(), 2, true);
+        let cancel = AtomicBool::new(false);
+        let mut first_done = 0u64;
+        let err = download_verified_with(
+            &url,
+            &dest,
+            &sha,
+            body.len() as u64,
+            Some(&cancel),
+            &mut |done, _| {
+                first_done = done;
+                cancel.store(true, Ordering::Relaxed);
+            },
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("cancelled"), "{err}");
+        assert!(!dest.exists());
+        let partial_len = std::fs::metadata(&part).unwrap().len();
+        assert!(partial_len > 0 && partial_len < body.len() as u64);
+        assert_eq!(partial_len, first_done);
+
+        download_verified_with(&url, &dest, &sha, body.len() as u64, None, &mut |_, _| {})
+            .unwrap();
+        handle.join().unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), body);
+        assert!(!part.exists());
+        let seen = seen.lock().unwrap();
+        assert!(
+            seen[1]
+                .to_ascii_lowercase()
+                .contains(&format!("range: bytes={partial_len}-")),
+            "second request: {}",
+            seen[1]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn server_ignoring_range_restarts_cleanly_and_bad_hash_is_discarded() {
+        let body: Vec<u8> = (0..20_000u32).map(|i| (i * 7 % 241) as u8).collect();
+        let sha = sha256_of(&body);
+        let (dir, dest, part) = temp_file("ignored-range");
+        // A stale partial file with the wrong bytes must not corrupt the result.
+        std::fs::write(&part, b"stale partial bytes").unwrap();
+        let (url, seen, handle) = spawn_test_server(body.clone(), 1, false);
+        download_verified_with(&url, &dest, &sha, body.len() as u64, None, &mut |_, _| {})
+            .unwrap();
+        handle.join().unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), body);
+        assert!(!part.exists());
+        assert!(seen.lock().unwrap()[0].to_ascii_lowercase().contains("range: bytes=19-"));
+
+        // Wrong expected hash: the download is discarded (no dest, no part).
+        let (dir2, dest2, part2) = temp_file("bad-hash");
+        let (url2, _seen2, handle2) = spawn_test_server(body.clone(), 1, false);
+        let err = download_verified(&url2, &dest2, "00", body.len() as u64, &mut |_, _| {})
+            .unwrap_err();
+        handle2.join().unwrap();
+        assert!(err.to_string().contains("SHA-256 mismatch"), "{err}");
+        assert!(!dest2.exists());
+        assert!(!part2.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&dir2);
     }
 }

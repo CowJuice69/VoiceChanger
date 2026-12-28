@@ -7,7 +7,7 @@
 
 Generated with [`cargo about`](https://github.com/EmbarkStudios/cargo-about) from `Cargo.lock`
 (version 0.7.0-beta.4). This file carries the full license texts and copyright notices for the
-third-party Rust crates in the workspace's dependency graph (572 third-party crates, plus the
+third-party Rust crates in the workspace's dependency graph (574 third-party crates, plus the
 8 `vc-*` project crates for completeness). The component overview (VB-Cable, ONNX Runtime,
 DirectML, bundled fonts, downloaded models) lives in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 
@@ -251,6 +251,7 @@ whenever `Cargo.lock` changes.
 | miniz_oxide | 0.8.9 | MIT OR Zlib OR Apache-2.0 |
 | miniz_oxide | 0.9.1 | MIT OR Zlib OR Apache-2.0 |
 | moxcms | 0.8.2 | BSD-3-Clause OR Apache-2.0 |
+| muda | 0.22.3 | Apache-2.0 OR MIT |
 | naga | 30.0.2 | MIT OR Apache-2.0 |
 | naga-types | 30.0.2 | MIT OR Apache-2.0 |
 | native-tls | 0.2.18 | MIT OR Apache-2.0 |
@@ -449,6 +450,7 @@ whenever `Cargo.lock` changes.
 | tract-onnx-opl | 0.23.12 | MIT OR Apache-2.0 |
 | tract-pulse-opl | 0.23.12 | MIT OR Apache-2.0 |
 | transpose | 0.2.3 | MIT OR Apache-2.0 |
+| tray-icon | 0.29.0 | MIT OR Apache-2.0 |
 | tree_magic_mini | 3.2.2 | MIT |
 | ttf-parser | 0.25.1 | MIT OR Apache-2.0 |
 | type-map | 0.5.1 | MIT OR Apache-2.0 |
@@ -6961,6 +6963,7 @@ Used by:
 * maplit 1.0.2 — https://github.com/bluss/maplit
 * matrixmultiply 0.3.11 — https://github.com/bluss/matrixmultiply/
 * minijinja 3.1.0 — https://github.com/mitsuhiko/minijinja
+* muda 0.22.3 — https://github.com/tauri-apps/muda
 * ndarray 0.17.2 — https://github.com/rust-ndarray/ndarray
 * num-bigint 0.4.8 — https://github.com/rust-num/num-bigint
 * num-complex 0.4.6 — https://github.com/rust-num/num-complex
@@ -7018,6 +7021,7 @@ Used by:
 * tract-onnx 0.23.12 — https://github.com/sonos/tract
 * tract-pulse-opl 0.23.12 — https://github.com/sonos/tract
 * tract 0.23.12 — https://github.com/sonos/tract
+* tray-icon 0.29.0 — https://github.com/tauri-apps/tray-icon
 * ttf-parser 0.25.1 — https://github.com/harfbuzz/ttf-parser
 * unicode-properties 0.1.5 — https://github.com/unicode-rs/unicode-properties
 * unicode-segmentation 1.14.0 — https://github.com/unicode-rs/unicode-segmentation

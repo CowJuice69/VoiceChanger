@@ -26,7 +26,7 @@ use std::fmt;
 
 pub use download::{
     BASE_FILES, BaseFileStatus, base_model_status, base_models_ready, download_verified,
-    ensure_base_models, sha256_file, verify_file,
+    download_verified_with, ensure_base_models, part_path, sha256_file, verify_file,
 };
 pub use pipeline::{
     RvcManifest, RvcModelEntry, RvcPipeline, RvcStageTimes, discover_rvc_models, find_rvc_model,

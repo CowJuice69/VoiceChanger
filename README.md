@@ -23,6 +23,7 @@
 - 🎭 **Voice effects** — Robot, Monster, Chipmunk, Cave, Radio, Megaphone… instant and with no noticeable delay. Run on any PC.
 - 🤖 **AI voice (RVC)** — a real neural voice model makes you sound like someone else. About **0.6 s** of delay in the default mode, **0.3 s** in "Minimum latency" mode; faster with a graphics card, works on CPU too.
 - 🎧 **Goes anywhere** — hear yourself on your headphones, or send the voice to a **virtual microphone** that Discord, OBS and games use as a normal mic.
+- 🎛️ **Made for calls and games** — the app lives in the **system tray** (closing the window keeps the voice running), **global hotkeys** switch it on/off and mute it, **Record WAV** saves the processed voice and **Test microphone** checks your mic level.
 
 ## ⚠️ VB-Cable is required to use it as a microphone
 
@@ -38,13 +39,15 @@ In **Step 2**, below **"Use as a microphone in Discord, OBS or games"**, click *
 
 *Interface in English by default — switch to Brazilian Portuguese with the **EN | PT** toggle in the footer.*
 
+> 💡 While VoiceChanger is on, use **Test microphone** and **Record WAV** on the right of the status line. Closing the window hides the app in the **system tray** (left-click the tray icon to bring it back; right-click for on/off, mute and Quit). Hotkeys: `Ctrl+Alt+1…8` presets, `Ctrl+Alt+V` on/off, `Ctrl+Alt+M` mute.
+
 ## 🤖 Using an AI voice
 
-<img src="docs/screenshots/ai-voice-active.png" alt="AI voice active in VoiceChanger" width="420" align="right">
+<img src="docs/screenshots/converter.png" alt="Converter tab in VoiceChanger: convert a .pth model or install an .onnx voice" width="420" align="right">
 
 1. In **Real voice (AI)**, click **Download base models (~740 MB)** (one time, SHA-256 verified).
 2. Open the **Converter** tab and add a voice:
-   - **`.pth` model (RVC WebUI / Applio — RVC v2 with f0, 40 or 48 kHz):** choose the file (or drag & drop it onto the window). The first time, the app downloads the **converter pack** (~212 MB: embedded Python + PyTorch CPU + the RVC exporter, SHA-256 verified), converts the model to ONNX and installs it for you. `.index` files are not needed.
+   - **`.pth` model (RVC WebUI / Applio — RVC v2 with f0, 40 or 48 kHz):** choose the file (or drag & drop it onto the window). The first time, the app downloads the **converter pack** (~212 MB: embedded Python + PyTorch CPU + the RVC exporter, SHA-256 verified), converts the model to ONNX and installs it for you. `.index` files are not needed. If you cancel the download or the connection drops, the partial file is kept and the button becomes **Resume converter pack download** — nothing is downloaded twice.
    - **`.onnx` generator:** choose it, pick 40 or 48 kHz and install — no converter pack needed.
    You can also put a folder with `rvc.json` + the generator `.onnx` in `%APPDATA%\VoiceChanger\models\rvc\<name>\` yourself and click **Refresh** in the voice selector. Use only your own voice or voices you are allowed to use.
 3. Keep **Processing block** at **300 ms (recommended)** — or press **Minimum latency** for the faster, lower-quality 100 ms mode. **Noise suppression (RNNoise)** is on by default: it removes background noise from the microphone before the AI voice (checkbox under the Processing block; 48 kHz only, other capture rates bypass it).
@@ -75,6 +78,9 @@ Example `rvc.json` (`license` and `consent` are mandatory):
 - **Discord/OBS doesn't list `CABLE Output`** — restart your PC to finish the VB-Cable installation; the header should show **✓ VB-Cable installed**.
 - **AI voice sounds rough or choppy** — keep the **300 ms** block (try 400–500 ms); `100 ms` is the turbo mode and trades quality for latency. Usually the AI voice needs a bit more delay than the effects.
 - **Background noise or hiss in the AI voice** — keep **Noise suppression (RNNoise)** ticked under the Processing block (it removes stationary noise before the AI voice), use headphones and prefer the **300 ms** block over *Minimum latency*. If needed, raise the **Gate** threshold under *Effects → Advanced effect settings* (e.g. -40 dB).
+- **The window vanished when I clicked X** — closing hides VoiceChanger in the notification area (system tray) so the voice keeps running; left-click the tray icon or right-click → **Show window**. Right-click → **Quit** really exits (or untick **Close window to the system tray** in *Advanced & diagnostics*).
+- **Microphone sounds silent or too quiet** — click **Test microphone** next to the On/Off status line: it listens for 2 seconds without playing anything back and reports the input peak and RMS in dBFS; almost no signal points to a muted mic or the wrong Windows input.
+- **Converter pack download paused** — if you canceled it or the connection dropped, choose the `.pth` model again and click **Resume converter pack download**; the download continues from where it stopped.
 - **"Buffer underrun or overrun"** — a harmless device hiccup (common when a USB mic starts); the app keeps running and counts it under *Advanced & diagnostics*.
 - **Windows SmartScreen warning** — the app is not code-signed yet; choose *More info → Run anyway* or build it yourself.
 
@@ -84,7 +90,8 @@ Example `rvc.json` (`license` and `consent` are mandatory):
 - **How do I update?** The app checks GitHub at startup; when a newer release exists an **Update available** banner appears — click **Download and install**, then **Restart now to update** (the new exe is downloaded, SHA-256 verified and the app relaunches itself). You can also use *Advanced & diagnostics → Check for updates* or download the exe from Releases.
 - **Do I need a powerful GPU?** No. Effects run on any PC; AI uses DirectML automatically and falls back to the CPU.
 - **Why is the AI voice delayed?** It needs ~300 ms of audio context to stay stable, plus inference and device buffers. For competitive games, use the voice effects (almost no delay).
-- **Where are my settings and voices?** In `%APPDATA%\VoiceChanger\` (`settings.json`, `presets.json`, `models\`). Nothing is sent to any server.
+- **Where are my settings, voices and recordings?** In `%APPDATA%\VoiceChanger\` (`settings.json`, `presets.json`, `models\`, `recordings\`). Nothing is sent to any server.
+- **Does it keep working when the window is hidden?** Yes — audio runs on its own threads; closing the window hides the app in the tray, and the `Ctrl+Alt+1…8` / `Ctrl+Alt+V` / `Ctrl+Alt+M` hotkeys work from any app, including fullscreen games.
 - **Which voices can I use?** Only your own voice or voices with permission — `rvc.json` must declare `license` and `consent`.
 - **Why does Windows warn about the app?** It is not code-signed. The source is open (MIT) and you can inspect or build it.
 
@@ -94,13 +101,13 @@ Built with **Rust** (egui/eframe UI, cpal audio, ONNX Runtime + DirectML for AI)
 
 ```powershell
 cargo run -p vc-app --release          # run the app
-cargo test -p vc-dsp -p vc-presets -p vc-audio -p vc-cable -p vc-neural -p vc-rvc -p vc-app   # 95 tests + 3 ignored network tests
+cargo test -p vc-dsp -p vc-presets -p vc-audio -p vc-cable -p vc-neural -p vc-rvc -p vc-app   # 109 tests + 3 ignored network tests
 cargo about generate --offline about.hbs -o THIRD_PARTY_LICENSES.md   # refresh crate license texts
 ```
 
 - **Architecture, pipeline details, benchmarks and limitations:** [`docs/TECHNICAL.md`](docs/TECHNICAL.md)
 - **Third-party notices:** [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) (components, font licenses, license texts) and [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md) (generated per-crate texts and copyright notices)
-- **Crates:** `vc-dsp` (effects DSP) · `vc-presets` · `vc-audio` (cpal engine, streaming stage) · `vc-cable` (VB-Cable integration) · `vc-ort` (ONNX Runtime/DirectML) · `vc-neural` (streaming worker, fallback) · `vc-rvc` (RVC pipeline + streaming) · `vc-app` (UI, i18n)
+- **Crates:** `vc-dsp` (effects DSP) · `vc-presets` · `vc-audio` (cpal engine, WAV recording, mic test) · `vc-cable` (VB-Cable integration) · `vc-ort` (ONNX Runtime/DirectML) · `vc-neural` (streaming worker, fallback) · `vc-rvc` (RVC pipeline + streaming) · `vc-app` (UI, tray icon, i18n)
 - **Installer:** `installer/` (Inno Setup 6; built and silently tested by the release workflow) · **winget manifests:** `packaging/winget/`
 
 ## ❤️ Support

@@ -4,6 +4,17 @@ All notable changes of VoiceChanger. Detailed release notes for every version
 live in [`docs/releases/`](docs/releases/) (the same text published on GitHub
 Releases).
 
+## v0.8.0-beta.1 — 2026-12-28
+
+- **System tray icon** (`tray-icon` 0.29 + `muda` 0.22): show window, turn VoiceChanger on/off (or cancel loading), mute/unmute output, quit; tooltip shows the state; left-click restores the window. Closing the window now **hides it to the tray and keeps the engine running** by default (`close_to_tray`, checkbox in *Advanced & diagnostics*).
+- **Window geometry** remembered in `settings.json` (`window_size`, `window_pos`) and restored on startup; default window is now 880×1000 so every section fits without scrolling.
+- **Hotkeys**: new `Ctrl+Alt+V` turns VoiceChanger on/off; `Ctrl+Alt+M` is the emergency mute/unmute of the output (`Ctrl+Alt+1…8` presets unchanged). Toolbar shortcut hint updated.
+- **WAV recording**: **● Record WAV** next to the status line records the processed mono voice (16-bit PCM, capture rate) from a lock-free ring buffer to `%APPDATA%\VoiceChanger\recordings\recording-<UTC timestamp>.wav`; finalized on stop, engine off or exit.
+- **Test microphone**: 2-second capture of the engine microphone reporting peak/RMS in dBFS without playback, warning when the signal is almost zero.
+- **Resumable/cancellable converter pack download**: Cancel keeps the `.part`, Resume continues with HTTP `Range` (and restarts cleanly on 200); verified zip is reused when extraction is cancelled; `vc_rvc::download_verified_with` + local-server tests.
+- **Screenshots**: new headless-rendered `home.png` and `converter.png` (old `ai-voice-active.png` removed); Segoe UI Symbol fallback for ✓/⚠ glyphs.
+- Dependencies: `tray-icon` 0.29.0, `muda` 0.22.3 → 312 runtime crates / 574 Cargo.lock crates in the notices. Tests: 109 passing (+3 ignored network tests).
+
 ## v0.7.0-beta.4 — 2026-12-28
 
 - **Windows installer (Inno Setup 6)**: `VoiceChanger-Setup-<version>.exe` — per-user (no admin), Start Menu + optional desktop shortcut, uninstaller, English/Brazilian Portuguese wizard, bundled VB-Cable package (not installed), notices/licenses; built and silently install/uninstall-tested by the `Release` workflow; portable exe still available.

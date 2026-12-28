@@ -1,6 +1,6 @@
 # Third-Party Notices — VoiceChanger
 
-Last updated: 2026-12-27 · version **0.7.0-beta.4**
+Last updated: 2026-12-28 · version **0.7.0-beta.4**
 
 VoiceChanger is distributed under the **MIT license** (see [`LICENSE`](LICENSE), © 2026 CowJuice69). This document collects the third-party notices required or recommended by the licenses of the components used by the application: what is embedded in the executable, what is used or downloaded at runtime, and what exists only in the development environment. Names and trademarks mentioned belong to their respective owners.
 
@@ -74,9 +74,9 @@ No AI model is embedded in the executable. When you click "Download base models"
 
 ## 5. Rust libraries in the executable
 
-- **Scope:** 310 third-party crates reached through normal runtime dependencies for `x86_64-pc-windows-msvc` (`cargo tree -p vc-app --target x86_64-pc-windows-msvc -e normal`), listed in §5.2, plus the 8 internal workspace crates (`vc-*`, this project's MIT license).
-- **Licenses:** as declared in each crate's `Cargo.toml` `license` field for the `Cargo.lock` versions (0.7.0-beta.4), listed below. Where `OR` or `/` appears, the crate is offered under any of the listed licenses; where `AND` appears, all apply. **220 of the 310 crates** use the MIT/Apache-2.0 dual choice (189 as `MIT OR Apache-2.0`, 31 as `Apache-2.0 OR MIT`). The rest include MIT (18 crates), Apache-2.0 (11 crates, e.g. `cpal`, `winit`, `accesskit_winit`), Unicode-3.0 (`icu_*`, `zerovec` etc.), ISC, BSD-2/3-Clause, Zlib, Unlicense (e.g. `byteorder`, `memchr`), BSL-1.0 (`clipboard-win`, `error-code`), CDLA-Permissive-2.0 (`webpki-roots`) and other permissive licenses listed in §5.2. One crate offers the choice `Apache-2.0 OR GPL-2.0-only` (`self_cell`), for which Apache-2.0 applies. No copyleft obligation applies to the executable.
-- **Full texts:** each crate is published on https://crates.io with its own `LICENSE` file; the sources are in the Cargo cache (`%USERPROFILE%\.cargo\registry\src\`). The standard license texts are reproduced in [§7](#7-license-texts-and-copyright-notices); the per-crate license texts and copyright notices (572 third-party crates from `Cargo.lock`, including build, proc-macro and dev dependencies) are in [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md), generated with `cargo about`.
+- **Scope:** 312 third-party crates reached through normal runtime dependencies for `x86_64-pc-windows-msvc` (`cargo tree -p vc-app --target x86_64-pc-windows-msvc -e normal`), listed in §5.2, plus the 8 internal workspace crates (`vc-*`, this project's MIT license).
+- **Licenses:** as declared in each crate's `Cargo.toml` `license` field for the `Cargo.lock` versions (0.7.0-beta.4), listed below. Where `OR` or `/` appears, the crate is offered under any of the listed licenses; where `AND` appears, all apply. **222 of the 312 crates** use the MIT/Apache-2.0 dual choice (190 as `MIT OR Apache-2.0`, 32 as `Apache-2.0 OR MIT`). The rest include MIT (18 crates), Apache-2.0 (11 crates, e.g. `cpal`, `winit`, `accesskit_winit`), Unicode-3.0 (`icu_*`, `zerovec` etc.), ISC, BSD-2/3-Clause, Zlib, Unlicense (e.g. `byteorder`, `memchr`), BSL-1.0 (`clipboard-win`, `error-code`), CDLA-Permissive-2.0 (`webpki-roots`) and other permissive licenses listed in §5.2. One crate offers the choice `Apache-2.0 OR GPL-2.0-only` (`self_cell`), for which Apache-2.0 applies. No copyleft obligation applies to the executable.
+- **Full texts:** each crate is published on https://crates.io with its own `LICENSE` file; the sources are in the Cargo cache (`%USERPROFILE%\.cargo\registry\src\`). The standard license texts are reproduced in [§7](#7-license-texts-and-copyright-notices); the per-crate license texts and copyright notices (574 third-party crates from `Cargo.lock`, including build, proc-macro and dev dependencies) are in [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md), generated with `cargo about`.
 
 ### 5.1 Main direct dependencies
 
@@ -88,6 +88,8 @@ No AI model is embedded in the executable. When you click "Download base models"
 | `rustfft` | 6.4.1 | MIT OR Apache-2.0 | https://github.com/ejmahler/RustFFT |
 | `nnnoiseless` (RNNoise noise suppression before the AI voice) | 0.5.2 | BSD-3-Clause | https://github.com/jneem/nnnoiseless |
 | `global-hotkey` | 0.11.0 | Apache-2.0 OR MIT | https://github.com/tauri-apps/global-hotkey |
+| `tray-icon` (system tray icon and menu) | 0.29.0 | MIT OR Apache-2.0 | https://github.com/tauri-apps/tray-icon |
+| `muda` (native menus for the tray icon) | 0.22.3 | Apache-2.0 OR MIT | https://github.com/tauri-apps/muda |
 | `zip` | 9.10.1 | MIT | https://github.com/zip-rs/zip2 |
 | `sha2` | 0.11.3 | MIT OR Apache-2.0 | https://github.com/RustCrypto/hashes |
 | `windows-sys` | 0.60.2 (plus transitive 0.52.0 / 0.59.0 / 0.61.2 / 0.101.0) | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
@@ -241,6 +243,7 @@ No AI model is embedded in the executable. When you click "Download base models"
 | miniz_oxide | 0.8.9 | MIT OR Zlib OR Apache-2.0 |
 | miniz_oxide | 0.9.1 | MIT OR Zlib OR Apache-2.0 |
 | moxcms | 0.8.2 | BSD-3-Clause OR Apache-2.0 |
+| muda | 0.22.3 | Apache-2.0 OR MIT |
 | naga | 30.0.2 | MIT OR Apache-2.0 |
 | naga-types | 30.0.2 | MIT OR Apache-2.0 |
 | ndarray | 0.17.2 | MIT OR Apache-2.0 |
@@ -345,6 +348,7 @@ No AI model is embedded in the executable. When you click "Download base models"
 | tract-onnx-opl | 0.23.12 | MIT OR Apache-2.0 |
 | tract-pulse-opl | 0.23.12 | MIT OR Apache-2.0 |
 | transpose | 0.2.3 | MIT OR Apache-2.0 |
+| tray-icon | 0.29.0 | MIT OR Apache-2.0 |
 | type-map | 0.5.1 | MIT OR Apache-2.0 |
 | typed-path | 0.13.0 | MIT OR Apache-2.0 |
 | typeid | 1.0.3 | MIT OR Apache-2.0 |
@@ -1125,7 +1129,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 ## 8. Per-crate license texts and copyright notices
 
-[`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md) is generated with `cargo about` (`cargo about generate --offline about.hbs -o THIRD_PARTY_LICENSES.md`, configuration in `about.toml`) and lists every crate in the workspace's dependency graph — 572 third-party crates (runtime, build, proc-macro and dev dependencies) plus the 8 `vc-*` project crates — with the full text of each license and the copyright line(s) found in the crate's license files. For crates that do not ship a license file (they declare the license only in `Cargo.toml`), the standard SPDX text from [§7](#7-license-texts-and-copyright-notices) applies.
+[`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md) is generated with `cargo about` (`cargo about generate --offline about.hbs -o THIRD_PARTY_LICENSES.md`, configuration in `about.toml`) and lists every crate in the workspace's dependency graph — 574 third-party crates (runtime, build, proc-macro and dev dependencies) plus the 8 `vc-*` project crates — with the full text of each license and the copyright line(s) found in the crate's license files. For crates that do not ship a license file (they declare the license only in `Cargo.toml`), the standard SPDX text from [§7](#7-license-texts-and-copyright-notices) applies.
 
 ## 9. Maintenance
 

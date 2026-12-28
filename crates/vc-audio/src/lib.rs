@@ -18,6 +18,12 @@ use ringbuf::traits::{Consumer, Producer, Split};
 use vc_dsp::{AtomicDspParams, DEFAULT_PITCH_WINDOW_MS, DspChain, DspParams};
 use vc_neural::{NeuralStats, NeuralStream};
 
+pub mod probe;
+pub mod record;
+
+pub use probe::{MicProbe, test_microphone};
+pub use record::{RecordedFile, Recording, unique_recording_path};
+
 /// Error raised while setting up or running the audio engine.
 #[derive(Debug, Clone)]
 pub struct AudioError(pub String);
@@ -45,6 +51,11 @@ pub struct SharedAudio {
     device_xruns: AtomicU32,
     input_peak_bits: AtomicU32,
     processed_blocks: AtomicU64,
+    /// True while a WAV recording session is active.
+    pub(crate) recording: AtomicBool,
+    /// Producer side of the recording ring buffer (audio thread -> writer).
+    pub(crate) record_producer: Mutex<Option<ringbuf::HeapProd<f32>>>,
+    pub(crate) record_overruns: AtomicU64,
     last_error: Mutex<Option<String>>,
 }
 
@@ -61,6 +72,9 @@ impl Default for SharedAudio {
             device_xruns: AtomicU32::new(0),
             input_peak_bits: AtomicU32::new(0),
             processed_blocks: AtomicU64::new(0),
+            recording: AtomicBool::new(false),
+            record_producer: Mutex::new(None),
+            record_overruns: AtomicU64::new(0),
             last_error: Mutex::new(None),
         }
     }
@@ -124,6 +138,34 @@ impl SharedAudio {
         self.device_xruns.store(0, Ordering::Relaxed);
         self.input_peak_bits.store(0, Ordering::Relaxed);
         self.processed_blocks.store(0, Ordering::Relaxed);
+    }
+
+    /// True while a WAV recording session is active.
+    pub fn is_recording(&self) -> bool {
+        self.recording.load(Ordering::Acquire)
+    }
+
+    /// Samples dropped because the recording ring buffer was full.
+    pub fn record_overruns(&self) -> u64 {
+        self.record_overruns.load(Ordering::Relaxed)
+    }
+
+    /// Pushes a processed mono block into the recording ring buffer when a
+    /// recording is active. Called from the audio callback: never blocks
+    /// (the mutex is only `try_lock`ed and the ring `try_push`-style).
+    pub(crate) fn push_record_block(&self, samples: &[f32]) {
+        if !self.recording.load(Ordering::Relaxed) {
+            return;
+        }
+        if let Ok(mut guard) = self.record_producer.try_lock()
+            && let Some(producer) = guard.as_mut()
+        {
+            let pushed = producer.push_slice(samples);
+            if pushed < samples.len() {
+                self.record_overruns
+                    .fetch_add((samples.len() - pushed) as u64, Ordering::Relaxed);
+            }
+        }
     }
 
     pub fn set_error(&self, message: String) {
@@ -257,6 +299,27 @@ pub fn input_device_names() -> Vec<String> {
     names
 }
 
+/// Picks the capture device: the system default microphone, but never the
+/// VB-CABLE capture end ("CABLE Output"): after installing VB-Cable, Windows
+/// may switch the default input to it and the engine would capture its own
+/// output (silence or feedback loop).
+pub(crate) fn pick_input_device(host: &cpal::Host) -> Result<cpal::Device, AudioError> {
+    let default_input = host.default_input_device();
+    match default_input {
+        Some(device) if !is_virtual_cable_input(&device.to_string()) => Ok(device),
+        fallback => {
+            let real_input = host.input_devices().ok().and_then(|devices| {
+                devices
+                    .into_iter()
+                    .find(|device| !is_virtual_cable_input(&device.to_string()))
+            });
+            real_input.or(fallback).ok_or_else(|| {
+                AudioError("nenhum dispositivo de entrada (microfone) encontrado".into())
+            })
+        }
+    }
+}
+
 impl AudioEngine {
     /// Opens the default input and output devices and starts processing.
     pub fn start(shared: Arc<SharedAudio>) -> Result<Self, AudioError> {
@@ -273,24 +336,9 @@ impl AudioEngine {
 
         let host = cpal::default_host();
 
-        // Prefer the system default microphone, but never capture from the
-        // VB-CABLE recording end ("CABLE Output"): after installing VB-Cable,
-        // Windows may switch the default input to it and the engine would
-        // capture its own output (silence or feedback loop).
-        let default_input = host.default_input_device();
-        let input_device = match default_input {
-            Some(device) if !is_virtual_cable_input(&device.to_string()) => device,
-            fallback => {
-                let real_input = host.input_devices().ok().and_then(|devices| {
-                    devices
-                        .into_iter()
-                        .find(|device| !is_virtual_cable_input(&device.to_string()))
-                });
-                real_input.or(fallback).ok_or_else(|| {
-                    AudioError("nenhum dispositivo de entrada (microfone) encontrado".into())
-                })?
-            }
-        };
+        // Prefer the system default microphone, never the VB-CABLE capture
+        // end ("CABLE Output") which would loop our own output back in.
+        let input_device = pick_input_device(&host)?;
 
         let mut output_device = None;
         if let Some(name) = &options.output_device
@@ -555,6 +603,8 @@ where
                         *sample = vc_dsp::soft_limit(*sample);
                     }
                 }
+                // WAV recording taps the processed voice (mono, input rate).
+                in_shared.push_record_block(&processed);
 
                 let (samples, pushed) = match resampler.as_mut() {
                     Some(rs) => {
