@@ -3,7 +3,7 @@
 Architecture, streaming internals, measurements, limitations and roadmap. For the user guide, screenshots and quick start, see the [README](../README.md).
 
 
-> **Status: Phase 5 — pre-release v0.7.0-beta.4 — UX polish: system tray, window geometry, hotkeys, WAV recording, microphone test, resumable converter pack** — complete DSP, persistent presets, global hotkeys, virtual microphone via VB-Cable, ONNX neural engine streaming with **ONNX Runtime + DirectML** and **real neural voice via RVC** (ContentVec + RMVPE + RVC v2 generator) with **300 ms left context, SOLA alignment and overlap-add**, **default 300 ms block** (quality mode, ~0.6 s) and a **"Minimum latency"** button (100 ms + neutral DSP, turbo mode, ~0.29 s), with automatic fallback to DSP. Redesigned card-based interface (dark theme, tab badges, voice selector, output cards and gradient primary button).
+> **Status: Phase 5 — pre-release v0.8.0-beta.1 — UX polish: system tray, window geometry, hotkeys, WAV recording, microphone test, resumable converter pack** — complete DSP, persistent presets, global hotkeys, virtual microphone via VB-Cable, ONNX neural engine streaming with **ONNX Runtime + DirectML** and **real neural voice via RVC** (ContentVec + RMVPE + RVC v2 generator) with **300 ms left context, SOLA alignment and overlap-add**, **default 300 ms block** (quality mode, ~0.6 s) and a **"Minimum latency"** button (100 ms + neutral DSP, turbo mode, ~0.29 s), with automatic fallback to DSP. Redesigned card-based interface (dark theme, tab badges, voice selector, output cards and gradient primary button).
 
 ## How it works inside
 
@@ -174,7 +174,7 @@ The feature needs the exe folder to be writable and internet access to GitHub; `
 The Converter tab's `.pth` conversion needs Python + PyTorch, which are **not** part of `voicechanger.exe`. `tools/build_converter_pack.py` assembles the optional pack zip (Python embeddable + torch CPU + numpy/scipy/onnx + `tools/converter/`) from a Windows x64 Python that has those packages installed, plus the python.org embeddable zip:
 
 ```powershell
-python tools\build_converter_pack.py --embed-zip python-3.14.2-embed-amd64.zip --out dist\VoiceChanger-Converter-Pack-0.7.0-beta.4-windows-x64.zip
+python tools\build_converter_pack.py --embed-zip python-3.14.2-embed-amd64.zip --out dist\VoiceChanger-Converter-Pack-0.8.0-beta.1-windows-x64.zip
 ```
 
 The resulting size and SHA-256 are pinned in `crates/vc-app/src/converter.rs` (`PACK_SIZE`, `PACK_SHA256`) and the zip is attached to the GitHub release. At runtime the app downloads and verifies it into `%APPDATA%\VoiceChanger\converter\`, extracts it and runs `python\python.exe convert_pth.py --input <voice.pth> --output <generator.onnx> --meta <meta.json>` in a background thread (`CREATE_NO_WINDOW`), then installs `generator.onnx` + `rvc.json` under `models\rvc\<id>\`.
