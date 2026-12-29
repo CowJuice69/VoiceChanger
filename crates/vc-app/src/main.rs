@@ -3331,8 +3331,8 @@ impl VoiceChangerApp {
                     ui.label(
                         egui::RichText::new(lt!(
                             l,
-                            "Loading the AI voice (models + warm-up)… the window stays responsive.",
-                            "Carregando a voz de IA (modelos + aquecimento)… a janela continua responsiva."
+                            "Loading the AI voice (models + warm-up)…",
+                            "Carregando a voz de IA (modelos + aquecimento)…"
                         ))
                         .font(ui_kit::semibold(12.5))
                         .color(ui_kit::TEXT),
