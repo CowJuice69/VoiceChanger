@@ -851,11 +851,10 @@ impl VoiceChangerApp {
         }
         let preset = Preset::from_dsp(name.clone(), &self.params).sanitized();
         let final_name = preset.name.clone();
-        let index = if let Some(existing) = self
-            .presets
-            .iter()
-            .position(|p| p.name.eq_ignore_ascii_case(&final_name))
-        {
+        let index = if let Some(existing) = self.presets.iter().position(|p| {
+            p.name.eq_ignore_ascii_case(&final_name)
+                || l.preset_name(&p.name).eq_ignore_ascii_case(&final_name)
+        }) {
             self.presets[existing] = preset;
             existing
         } else {
@@ -904,15 +903,16 @@ impl VoiceChangerApp {
             return;
         }
         let removed = self.presets.remove(index);
+        let removed_name = l.preset_name(&removed.name);
         let next = index.min(self.presets.len() - 1);
         self.selected_preset = None;
         self.apply_preset(next);
         match save_presets(&self.data_dir, &self.presets) {
             Ok(()) => {
                 self.notice = Some(if l.is_pt() {
-                    format!("Preset \"{}\" excluído.", removed.name)
+                    format!("Preset \"{removed_name}\" excluído.")
                 } else {
-                    format!("Preset \"{}\" deleted.", removed.name)
+                    format!("Preset \"{removed_name}\" deleted.")
                 })
             }
             Err(err) => {

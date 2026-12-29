@@ -4,6 +4,11 @@ All notable changes of VoiceChanger. Detailed release notes for every version
 live in [`docs/releases/`](docs/releases/) (the same text published on GitHub
 Releases).
 
+## v0.8.0-beta.5 — 2026-12-29
+
+- **Fix:** built-in preset chips now show the English names (High, Deep, Monster, Radio, Robot, Cave, Megaphone) even when `presets.json` was created by an older Portuguese build and stores "Agudo", "Grave", "Caverna", etc. `Lang::preset_name` maps both directions; user presets keep their own names; overwrite detection and the delete message use the localized display name. Workaround in earlier builds: *Voice effects → My presets → Restore defaults*.
+- Tests: 124 passing (+3 ignored network tests); i18n test extended.
+
 ## v0.8.0-beta.4 — 2026-12-29
 
 - **AI noise controls (inspired by w-okada/VCClient v3)** in *Real voice (AI)*: **Noise filter** checkbox (4th-order Butterworth 100 Hz high-pass + 7.6 kHz low-pass on the 16 kHz RVC input, off by default, live), **NOISE GATE** threshold slider (-80..0 dB, synced with the shared gate), **LEVEL MATCHING (RVC ENVELOPE)** slider (official RVC `rms_mix_rate`; 0 % off, 75 % recommended, +12 dB cap, live).

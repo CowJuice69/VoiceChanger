@@ -43,21 +43,32 @@ impl Lang {
     }
 
     /// Display name for a preset chip in the current language. Built-in
-    /// presets have canonical English names; user presets keep their own text.
+    /// presets have canonical English names; older builds saved the localized
+    /// names in `presets.json`, so both directions are mapped. User presets
+    /// keep their own text.
     pub fn preset_name(self, name: &str) -> String {
-        if self == Self::Pt {
-            match name {
-                "High" => return "Agudo".to_string(),
-                "Deep" => return "Grave".to_string(),
-                "Monster" => return "Monstro".to_string(),
-                "Radio" => return "Rádio".to_string(),
-                "Robot" => return "Robô".to_string(),
-                "Cave" => return "Caverna".to_string(),
-                "Megaphone" => return "Megafone".to_string(),
-                _ => {}
-            }
+        match self {
+            Self::Pt => match name {
+                "High" => "Agudo".to_string(),
+                "Deep" => "Grave".to_string(),
+                "Monster" => "Monstro".to_string(),
+                "Radio" | "Rádio" => "Rádio".to_string(),
+                "Robot" | "Robô" => "Robô".to_string(),
+                "Cave" => "Caverna".to_string(),
+                "Megaphone" => "Megafone".to_string(),
+                other => other.to_string(),
+            },
+            Self::En => match name {
+                "Agudo" => "High".to_string(),
+                "Grave" => "Deep".to_string(),
+                "Monstro" => "Monster".to_string(),
+                "Rádio" | "Radio" => "Radio".to_string(),
+                "Robô" | "Robo" => "Robot".to_string(),
+                "Caverna" => "Cave".to_string(),
+                "Megafone" => "Megaphone".to_string(),
+                other => other.to_string(),
+            },
         }
-        name.to_string()
     }
 }
 
@@ -82,6 +93,20 @@ mod tests {
         assert_eq!(Lang::Pt.t("Off", "Desligado"), "Desligado");
         assert_eq!(Lang::En.preset_name("Monster"), "Monster");
         assert_eq!(Lang::Pt.preset_name("Monster"), "Monstro");
+        // Portuguese built-in names saved by older builds are shown in English.
+        assert_eq!(Lang::En.preset_name("Agudo"), "High");
+        assert_eq!(Lang::En.preset_name("Grave"), "Deep");
+        assert_eq!(Lang::En.preset_name("Monstro"), "Monster");
+        assert_eq!(Lang::En.preset_name("Rádio"), "Radio");
+        assert_eq!(Lang::En.preset_name("Robô"), "Robot");
+        assert_eq!(Lang::En.preset_name("Caverna"), "Cave");
+        assert_eq!(Lang::En.preset_name("Megafone"), "Megaphone");
+        // Already localized names stay localized in Portuguese.
+        assert_eq!(Lang::Pt.preset_name("Agudo"), "Agudo");
+        assert_eq!(Lang::Pt.preset_name("Rádio"), "Rádio");
+        assert_eq!(Lang::Pt.preset_name("Caverna"), "Caverna");
+        // User presets keep their own text in both languages.
+        assert_eq!(Lang::En.preset_name("My preset"), "My preset");
         assert_eq!(Lang::Pt.preset_name("My preset"), "My preset");
     }
 }
