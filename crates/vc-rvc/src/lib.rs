@@ -29,17 +29,21 @@ pub use download::{
     BASE_FILES, BaseFileStatus, base_model_status, base_models_ready, download_verified,
     download_verified_with, ensure_base_models, part_path, sha256_file, verify_file,
 };
-pub use faiss::{DEFAULT_INDEX_RATE, FaissIndex, find_index_in_dir, resolve_index_path};
+pub use faiss::{
+    DEFAULT_INDEX_RATE, DEFAULT_PROTECT, FaissIndex, find_index_in_dir, protect_weight,
+    resolve_index_path,
+};
 pub use pipeline::{
     RvcManifest, RvcModelEntry, RvcPipeline, RvcStageTimes, discover_rvc_models, find_rvc_model,
 };
 pub use stream::{
     CONTEXT_MS, DEFAULT_CHUNK_MS, IndexRateHandle, MAX_CHUNK_MS, MAX_LOOKAHEAD_MS, MIN_CHUNK_MS,
-    MIN_LOOKAHEAD_MS, NoiseFilterHandle, PREFILL_CUSHION_MS, RmsMixHandle, RvcStreamControl,
-    RvcStreamOptions, SILENCE_RMS, SOLA_SEARCH_MS, StreamPlan, StreamProcessor, TransposeHandle,
-    best_alignment, index_rate, index_rate_handle, is_silent_window, noise_filter,
-    noise_filter_handle, rms_mix, rms_mix_handle, set_index_rate, set_noise_filter, set_rms_mix,
-    set_transpose, spawn_rvc_stream, stream_plan, transpose, transpose_handle,
+    MIN_LOOKAHEAD_MS, NoiseFilterHandle, PREFILL_CUSHION_MS, ProtectHandle, RmsMixHandle,
+    RvcStreamControl, RvcStreamOptions, SILENCE_RMS, SOLA_SEARCH_MS, StreamPlan, StreamProcessor,
+    TransposeHandle, best_alignment, index_rate, index_rate_handle, is_silent_window,
+    noise_filter, noise_filter_handle, protect, protect_handle, rms_mix, rms_mix_handle,
+    set_index_rate, set_noise_filter, set_protect, set_rms_mix, set_transpose, spawn_rvc_stream,
+    stream_plan, transpose, transpose_handle,
 };
 
 /// Folder (under `<models_root>/rvc/`) containing one `<id>/` folder per voice.

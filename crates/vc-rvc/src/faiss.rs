@@ -21,8 +21,27 @@ use crate::pipeline::RvcManifest;
 
 /// Default retrieval blend (`index_rate` in RVC WebUI): `0.75`.
 pub const DEFAULT_INDEX_RATE: f32 = 0.75;
+/// Default unvoiced-frame protection (`protect` in RVC): `0.5` = off, the same
+/// default as VCClient (the realtime RVC pipeline has no protect).
+pub const DEFAULT_PROTECT: f32 = 0.5;
 /// Number of nearest neighbours averaged per frame (official RVC uses `k=8`).
 pub const RETRIEVAL_K: usize = 8;
+
+/// Weight of the index-mixed feature on a frame for the official RVC
+/// `protect` setting (offline `infer/vc/pipeline.py`): on **unvoiced** frames
+/// (raw RMVPE f0 = 0, e.g. s/t/f consonants and breaths) a value below `0.5`
+/// blends the result toward the original ContentVec feature,
+/// `phone = protect * mixed + (1 - protect) * original`; voiced frames and
+/// `protect >= 0.5` (off) use the full mixed feature (`1.0`). Non-finite
+/// values count as `0.5` (off); values are clamped to `0..=0.5`.
+pub fn protect_weight(protect: f32, unvoiced: bool) -> f32 {
+    let p = if protect.is_finite() {
+        protect.clamp(0.0, 0.5)
+    } else {
+        DEFAULT_PROTECT
+    };
+    if unvoiced && p < 0.5 { p } else { 1.0 }
+}
 /// Upper bound for the ContentVec dimension we accept from an index file.
 const MAX_DIM: i32 = 4096;
 
@@ -1005,6 +1024,43 @@ mod tests {
             .map(|(a, b)| (a - b) * (a - b))
             .sum();
         assert!(diff.sqrt() < 3.0, "retrieved frame moved too far: {diff}");
+    }
+
+    #[test]
+    fn protect_weight_blends_only_unvoiced_frames_and_050_is_off() {
+        // Off (0.5): every frame keeps the full mixed feature.
+        assert_eq!(protect_weight(0.5, true), 1.0);
+        assert_eq!(protect_weight(0.5, false), 1.0);
+        // Below 0.5: unvoiced frames keep `protect` of the mix; voiced stay full.
+        assert_eq!(protect_weight(0.33, true), 0.33);
+        assert_eq!(protect_weight(0.33, false), 1.0);
+        // 0 = unvoiced frames entirely original; 1.0 is clamped down to 0.5 (off).
+        assert_eq!(protect_weight(0.0, true), 0.0);
+        assert_eq!(protect_weight(0.0, false), 1.0);
+        assert_eq!(protect_weight(1.0, true), 1.0);
+        assert_eq!(protect_weight(-2.0, true), 0.0);
+        // Non-finite values fall back to off.
+        assert_eq!(protect_weight(f32::NAN, true), 1.0);
+        assert_eq!(protect_weight(f32::INFINITY, true), 1.0);
+        // End-to-end blend arithmetic on one unvoiced frame.
+        let mixed = [1.0_f32, -3.0];
+        let original = [5.0_f32, 1.0];
+        let p = protect_weight(0.25, true);
+        let out: Vec<f32> = mixed
+            .iter()
+            .zip(original.iter())
+            .map(|(m, o)| p * m + (1.0 - p) * o)
+            .collect();
+        assert!((out[0] - 4.0).abs() < 1e-6);
+        assert!((out[1] - 0.0).abs() < 1e-6);
+        // Voiced frame: p = 1, the original feature is ignored.
+        let p = protect_weight(0.25, false);
+        let voiced: Vec<f32> = mixed
+            .iter()
+            .zip(original.iter())
+            .map(|(m, o)| p * m + (1.0 - p) * o)
+            .collect();
+        assert_eq!(voiced, mixed);
     }
 
     #[test]

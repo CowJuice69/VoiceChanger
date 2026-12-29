@@ -22,6 +22,7 @@ fn main() {
     let mut output = None;
     let mut transpose = 0.0_f32;
     let mut index_rate: Option<f32> = None;
+    let mut protect: Option<f32> = None;
     let mut rms_mix_rate: Option<f32> = None;
     let mut noise_filter = false;
     let mut backend = Backend::Auto;
@@ -48,6 +49,7 @@ fn main() {
             "--output" => output = Some(PathBuf::from(next(&mut i))),
             "--transpose" => transpose = next(&mut i).parse().unwrap_or(0.0),
             "--index-rate" => index_rate = next(&mut i).parse().ok(),
+            "--protect" => protect = next(&mut i).parse().ok(),
             "--rms-mix" => rms_mix_rate = next(&mut i).parse().ok(),
             "--noise-filter" => noise_filter = true,
             "--sample-rate" => {
@@ -71,7 +73,7 @@ fn main() {
         (generator, shared, input, output)
     else {
         eprintln!(
-            "uso: convert_wav --generator <modelo.onnx> --shared <pasta_base> --input <in.wav> --output <out.wav> [--transpose 0] [--index-rate 0.75] [--rms-mix 1.0] [--noise-filter] [--backend auto|directml|ort-cpu] [--sample-rate 40000] [--hop 400]"
+            "uso: convert_wav --generator <modelo.onnx> --shared <pasta_base> --input <in.wav> --output <out.wav> [--transpose 0] [--index-rate 0.75] [--protect 0.5] [--rms-mix 1.0] [--noise-filter] [--backend auto|directml|ort-cpu] [--sample-rate 40000] [--hop 400]"
         );
         std::process::exit(2);
     };
@@ -128,14 +130,18 @@ fn main() {
     if let Some(rate) = index_rate {
         pipeline.set_index_rate(rate);
     }
+    if let Some(protect) = protect {
+        pipeline.set_protect(protect);
+    }
     if let Some(rate) = rms_mix_rate {
         pipeline.set_rms_mix_rate(rate);
     }
     pipeline.set_noise_filter(noise_filter);
     match pipeline.index_vectors() {
         Some(vectors) => println!(
-            "índice FAISS: {vectors} vetores — index_rate {:.2}",
-            pipeline.index_rate()
+            "índice FAISS: {vectors} vetores — index_rate {:.2}, protect {:.2} (0,50 = desligado)",
+            pipeline.index_rate(),
+            pipeline.protect()
         ),
         None => println!("índice FAISS: nenhum (a pasta do modelo não tem .index)"),
     }

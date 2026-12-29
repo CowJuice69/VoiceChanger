@@ -6,7 +6,9 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 
 use crate::dsp::{self, HOP_HUBERT, LevelMatch, MelFrontend, NoiseRng, RVC_FPS, SR_16K};
-use crate::faiss::{DEFAULT_INDEX_RATE, FaissIndex, resolve_index_path};
+use crate::faiss::{
+    DEFAULT_INDEX_RATE, DEFAULT_PROTECT, FaissIndex, protect_weight, resolve_index_path,
+};
 use crate::{BASE_CONTENTVEC_FILE, BASE_RMVPE_FILE, RVC_DIR, RVC_MANIFEST_FILE, RvcError};
 use vc_ort::{Backend, OrtInput, OrtSession};
 
@@ -208,6 +210,10 @@ pub struct RvcPipeline {
     /// Optional FAISS retrieval index (ContentVec-neighbour blending).
     index: Option<FaissIndex>,
     index_rate: f32,
+    /// Unvoiced-frame protection for index retrieval (official RVC `protect`;
+    /// `0.5` = off, below `0.5` keeps consonant/breath frames closer to the
+    /// original ContentVec feature). Only used when an index is loaded.
+    protect: f32,
     /// RMS envelope level matching (`rms_mix_rate`; 1.0 = off).
     level_match: LevelMatch,
     rms_mix_rate: f32,
@@ -288,6 +294,7 @@ impl RvcPipeline {
             rng: NoiseRng::default(),
             index,
             index_rate: DEFAULT_INDEX_RATE,
+            protect: DEFAULT_PROTECT,
             level_match: LevelMatch::default(),
             rms_mix_rate: 1.0,
             noise_filter: false,
@@ -315,6 +322,23 @@ impl RvcPipeline {
     /// Current retrieval blend (`0.75` by default).
     pub fn index_rate(&self) -> f32 {
         self.index_rate
+    }
+
+    /// Sets the unvoiced-frame protection for index retrieval (official RVC
+    /// `protect`): `0.5` = off, values in `0..0.5` blend unvoiced frames toward
+    /// the original ContentVec feature (`0` = unvoiced frames stay fully
+    /// original). Clamped to `0..=0.5`; non-finite values become `0.5` (off).
+    pub fn set_protect(&mut self, protect: f32) {
+        self.protect = if protect.is_finite() {
+            protect.clamp(0.0, 0.5)
+        } else {
+            DEFAULT_PROTECT
+        };
+    }
+
+    /// Current unvoiced-frame protection (`0.5` = off).
+    pub fn protect(&self) -> f32 {
+        self.protect
     }
 
     /// Sets the RMS level matching mix rate (official RVC `rms_mix_rate`):
@@ -432,7 +456,13 @@ impl RvcPipeline {
 
         // 1b) Retrieval: blend each ContentVec frame with the 8 nearest
         // neighbours in the optional FAISS index (official RVC pipeline order:
-        // ContentVec -> retrieval blend -> nearest ×2 interpolation).
+        // ContentVec -> retrieval blend -> unvoiced protection -> nearest ×2
+        // interpolation). The pre-blend features are kept only when protection
+        // is active (`protect < 0.5`, official RVC offline `protect`).
+        let original_embed = (self.protect < 0.5
+            && self.index.is_some()
+            && self.index_rate > 0.0)
+            .then(|| embed.data.clone());
         if let Some(index) = &self.index
             && self.index_rate > 0.0
         {
@@ -441,15 +471,6 @@ impl RvcPipeline {
                 .blend(&mut embed.data, f_frames, self.index_rate)
                 .map_err(|err| RvcError::new(format!("FAISS retrieval: {err}")))?;
             times.index_ms = index_start.elapsed().as_secs_f32() * 1000.0;
-        }
-
-        // Duplicate every ContentVec frame twice (torch interpolate scale 2,
-        // nearest) to reach the 100 fps generator frame rate.
-        let mut phone = Vec::with_capacity(t_frames * CONTENT_DIM);
-        for frame in 0..f_frames {
-            let row = &embed.data[frame * CONTENT_DIM..(frame + 1) * CONTENT_DIM];
-            phone.extend_from_slice(row);
-            phone.extend_from_slice(row);
         }
 
         // 2) RMVPE: log-mel [1,128,T] -> salience [1,T,360] -> f0 (100 fps).
@@ -495,6 +516,34 @@ impl RvcPipeline {
             pitchf.push(f0);
         }
 
+        // 2b) Duplicate every ContentVec frame twice (torch interpolate scale 2,
+        // nearest) to reach the 100 fps generator frame rate. With unvoiced
+        // protection active, frames whose raw RMVPE estimate is 0 Hz (unvoiced:
+        // consonants, breaths — decided before transposition/interpolation)
+        // blend back toward the original ContentVec feature:
+        // phone = protect * retrieved_mix + (1 - protect) * original.
+        let mut phone = Vec::with_capacity(t_frames * CONTENT_DIM);
+        for frame in 0..f_frames {
+            let mixed = &embed.data[frame * CONTENT_DIM..(frame + 1) * CONTENT_DIM];
+            let original = original_embed
+                .as_deref()
+                .map(|data| &data[frame * CONTENT_DIM..(frame + 1) * CONTENT_DIM]);
+            for sub in 0..2 {
+                let t = 2 * frame + sub;
+                let weight = match original {
+                    Some(_) => protect_weight(self.protect, f0_all[offset + t] <= 0.0),
+                    None => 1.0,
+                };
+                match original {
+                    Some(orig) if weight < 1.0 => {
+                        for (m, o) in mixed.iter().zip(orig.iter()) {
+                            phone.push(weight * m + (1.0 - weight) * o);
+                        }
+                    }
+                    _ => phone.extend_from_slice(mixed),
+                }
+            }
+        }
         // 3) Generator: phone, phone_lengths, pitch, pitchf, ds, rnd -> audio.
         let mut rnd = vec![0.0_f32; LATENT_CHANNELS * t_frames];
         self.rng.fill_normal(&mut rnd);

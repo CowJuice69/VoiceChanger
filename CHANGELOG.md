@@ -4,6 +4,12 @@ All notable changes of VoiceChanger. Detailed release notes for every version
 live in [`docs/releases/`](docs/releases/) (the same text published on GitHub
 Releases).
 
+## v0.8.0-beta.7 — 2026-12-29
+
+- **PROTECT (UNVOICED SOUNDS)** slider for voices with a FAISS `.index` (0–50 %, **50 % = off** default, RVC WebUI default 33 %): official RVC `protect` / VCClient `protect` — unvoiced frames (s/t/f consonants, breaths; raw RMVPE f0 = 0 Hz) keep `protect × index blend + (1 − protect) × original ContentVec features`, so consonants stay crisp instead of being pulled toward the training voice. Live via `ProtectHandle` (`RvcStreamControl.protect`), setting `rvc_protect`, `set_rvc_protect`, `convert_wav --protect`, `probe` 9th `--rvc` argument, diagnostics field `rvc_protect`.
+- **Live noise-gate readout** in the AI tab: **Input now: -xx dBFS (peak)** (smoothed raw mic peak, 30 ms attack / 250 ms release) and a **GATE CLOSED** pill while below the closing point — set the threshold 6–10 dB above it.
+- Tests: 127 passing (+3 ignored network tests); README, `docs/TECHNICAL.md`, release notes and home screenshot updated. No new dependencies.
+
 ## v0.8.0-beta.6 — 2026-12-29
 
 - UI text cleanup: the AI loading strip now reads only **"Loading the AI voice (models + warm-up)…"** (removed the trailing "the window stays responsive" wording in English and Portuguese).

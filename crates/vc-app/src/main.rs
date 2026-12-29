@@ -201,6 +201,7 @@ struct DiagnosticsInput {
     rvc_chunk_ms: u32,
     rvc_transpose: f32,
     rvc_index_rate: f32,
+    rvc_protect: f32,
     rvc_level_match: f32,
     rvc_noise_filter: bool,
     engine: Option<EngineDiagnostics>,
@@ -212,6 +213,26 @@ fn format_optional_ms(value: Option<f32>) -> String {
     value
         .map(|ms| format!("{ms:.1}"))
         .unwrap_or_else(|| "n/a".to_string())
+}
+
+/// Converts an input peak amplitude (linear, 0..=1) to dBFS, clamped to
+/// -120 dB for silence (also for non-finite or out-of-range values).
+fn peak_to_dbfs(peak: f32) -> f32 {
+    if !peak.is_finite() || peak <= 1e-6 {
+        -120.0
+    } else {
+        (20.0 * peak.min(1.0).log10()).max(-120.0)
+    }
+}
+
+/// Smooths the noise-gate input readout toward `target_db`: fast attack
+/// (30 ms) when the input gets louder, slower release (250 ms) so short
+/// pauses between words stay visible instead of flickering.
+fn gate_meter_step(current_db: f32, target_db: f32, dt: f32) -> f32 {
+    let dt = dt.clamp(0.0, 0.25);
+    let tau = if target_db > current_db { 0.03 } else { 0.25 };
+    let alpha = 1.0 - (-dt / tau).exp();
+    current_db + (target_db - current_db) * alpha
 }
 
 /// Plain-text diagnostics report copied by the "Copy diagnostics" button
@@ -258,6 +279,7 @@ fn format_diagnostics(input: &DiagnosticsInput) -> String {
     let _ = writeln!(out, "rvc_chunk_ms: {}", input.rvc_chunk_ms);
     let _ = writeln!(out, "rvc_transpose: {:.1}", input.rvc_transpose);
     let _ = writeln!(out, "rvc_index_rate: {:.2}", input.rvc_index_rate);
+    let _ = writeln!(out, "rvc_protect: {:.2}", input.rvc_protect);
     let _ = writeln!(out, "rvc_level_match: {:.2}", input.rvc_level_match);
     let _ = writeln!(out, "rvc_noise_filter: {}", input.rvc_noise_filter);
     match &input.engine {
@@ -510,10 +532,16 @@ struct VoiceChangerApp {
     rvc_chunk_ms: Option<u32>,
     /// FAISS retrieval blend for RVC voices with an `.index` (0..=1).
     rvc_index_rate: f32,
+    /// Unvoiced-frame protection for index retrieval (official RVC `protect`,
+    /// 0..=0.5; 0.5 = off).
+    rvc_protect: f32,
     /// RVC level matching strength (0 = off, 1 = output follows input level).
     rvc_level_match: f32,
     /// RVC input noise filter (100 Hz high-pass + 7.6 kHz low-pass).
     rvc_noise_filter: bool,
+    /// Smoothed input peak level (dBFS) shown next to the noise gate;
+    /// -120 when the engine is not running.
+    gate_meter_db: f32,
     rvc_notice: Option<String>,
     /// Whether the voice dropdown is expanded (inline list under the field).
     voice_menu_open: bool,
@@ -621,6 +649,11 @@ impl VoiceChangerApp {
             .filter(|rate| rate.is_finite())
             .unwrap_or(vc_rvc::DEFAULT_INDEX_RATE)
             .clamp(0.0, 1.0);
+        let rvc_protect = settings
+            .rvc_protect
+            .filter(|protect| protect.is_finite())
+            .unwrap_or(vc_rvc::DEFAULT_PROTECT)
+            .clamp(0.0, 0.5);
         let rvc_level_match = settings
             .rvc_level_match
             .filter(|strength| strength.is_finite())
@@ -735,8 +768,10 @@ impl VoiceChangerApp {
             rvc_transpose,
             rvc_chunk_ms,
             rvc_index_rate,
+            rvc_protect,
             rvc_level_match,
             rvc_noise_filter,
+            gate_meter_db: -120.0,
             rvc_notice,
             voice_menu_open: false,
             block_menu_open: false,
@@ -800,6 +835,7 @@ impl VoiceChangerApp {
             rvc_transpose: self.rvc_transpose,
             rvc_chunk_ms: self.rvc_chunk_ms,
             rvc_index_rate: Some(self.rvc_index_rate),
+            rvc_protect: Some(self.rvc_protect),
             rvc_level_match: Some(self.rvc_level_match),
             rvc_noise_filter: Some(self.rvc_noise_filter),
             language: Some(self.lang.code().to_string()),
@@ -1277,6 +1313,7 @@ impl VoiceChangerApp {
                     transpose_semitones: self.rvc_transpose,
                     chunk_ms: self.rvc_chunk_ms.unwrap_or(vc_rvc::DEFAULT_CHUNK_MS),
                     index_rate: self.rvc_index_rate,
+                    protect: self.rvc_protect,
                     rms_mix_rate: 1.0 - self.rvc_level_match,
                     noise_filter: self.rvc_noise_filter,
                 });
@@ -3208,8 +3245,8 @@ impl VoiceChangerApp {
                 )
                 .on_hover_text(lt!(
                     l,
-                    "RMS gate threshold: the microphone is cut below this level (opens at the threshold, closes below 70 % of it). Raise it 6–10 dB above the room noise shown in Advanced & diagnostics if background noise is being converted by the AI voice. Same control as Voice effects → Advanced effect settings → Gate.",
-                    "Limiar do portão RMS: o microfone é cortado abaixo deste nível (abre no limiar, fecha abaixo de 70 % dele). Sobe 6–10 dB acima do ruído da sala mostrado em Avançado e diagnóstico se o ruído de fundo estiver a ser convertido pela voz IA. É o mesmo controlo de Efeitos de voz → Configurações avançadas → Gate."
+                    "RMS gate threshold: the microphone is cut below this level (opens at the threshold, closes below 70 % of it). Raise it 6–10 dB above the room noise shown by 'Input now' (or in Advanced & diagnostics) if background noise is being converted by the AI voice. Same control as Voice effects → Advanced effect settings → Gate.",
+                    "Limiar do portão RMS: o microfone é cortado abaixo deste nível (abre no limiar, fecha abaixo de 70 % dele). Sobe 6–10 dB acima do ruído da sala mostrado em \"Entrada agora\" (ou em Avançado e diagnóstico) se o ruído de fundo estiver a ser convertido pela voz IA. É o mesmo controlo de Efeitos de voz → Configurações avançadas → Gate."
                 ))
                 .changed()
             {
@@ -3221,6 +3258,26 @@ impl VoiceChangerApp {
             self.selected_preset = None;
             self.shared.params.store(&self.params);
             self.mark_dirty();
+        }
+        // Live input readout (peak dBFS, same source as the capture callback)
+        // so the gate threshold can be set above the room noise; "GATE CLOSED"
+        // appears while the smoothed level sits below the closing point.
+        if self.engine.is_some() {
+            let meter = self.gate_meter_db;
+            let closed = meter < self.params.gate_threshold_db - 3.0;
+            ui.horizontal(|ui| {
+                ui_kit::hint_text(
+                    ui,
+                    &lf!(
+                        l,
+                        "Input now: {meter:.0} dBFS (peak) — set the threshold 6–10 dB above it",
+                        "Entrada agora: {meter:.0} dBFS (pico) — ajuste o limiar 6–10 dB acima"
+                    ),
+                );
+                if closed {
+                    ui_kit::value_pill(ui, lt!(l, "GATE CLOSED", "PORTÃO FECHADO"));
+                }
+            });
         }
         let mut level_match_changed = false;
         ui.horizontal(|ui| {
@@ -3292,6 +3349,42 @@ impl VoiceChangerApp {
                 self.mark_dirty();
                 if let Some(engine) = &self.engine {
                     engine.set_rvc_index_rate(self.rvc_index_rate);
+                } else if self.engine_start_rx.is_some() && self.engine_starting_ai {
+                    self.restart_engine_if_running();
+                }
+            }
+            let mut protect_changed = false;
+            ui.horizontal(|ui| {
+                ui_kit::micro_label(
+                    ui,
+                    lt!(
+                        l,
+                        "PROTECT (UNVOICED SOUNDS)",
+                        "PROTEÇÃO (SONS NÃO VOZEADOS)"
+                    ),
+                );
+                ui.add_space(6.0);
+                ui.spacing_mut().slider_width = 150.0;
+                let response = ui
+                    .add(
+                        egui::Slider::new(&mut self.rvc_protect, 0.0..=0.5)
+                            .show_value(false)
+                            .step_by(0.05),
+                    )
+                    .on_hover_text(lt!(
+                        l,
+                        "Official RVC protect, only with a FAISS index: unvoiced frames (s/t/f consonants, breaths) keep protect × index blend + (1 − protect) × original ContentVec features, so consonants stay crisp instead of being pulled toward the training voice. 50% = off (default, same as VCClient); 0% keeps unvoiced frames fully original; 5–35% is the useful range (RVC WebUI default 33%). Applies from the next block.",
+                        "Protect oficial do RVC, só com índice FAISS: os quadros não vozeados (consoantes s/t/f, respirações) ficam com protect × mistura do índice + (1 − protect) × features originais do ContentVec, para as consoantes ficarem nítidas em vez de puxadas para a voz de treino. 50% = desligado (padrão, como no VCClient); 0% mantém os quadros não vozeados totalmente originais; 5–35% é o intervalo útil (padrão do RVC WebUI: 33%). Aplica-se a partir do próximo bloco."
+                    ));
+                if response.changed() {
+                    protect_changed = true;
+                }
+                ui_kit::value_pill(ui, &format!("{:.0}%", self.rvc_protect * 100.0));
+            });
+            if protect_changed {
+                self.mark_dirty();
+                if let Some(engine) = &self.engine {
+                    engine.set_rvc_protect(self.rvc_protect);
                 } else if self.engine_start_rx.is_some() && self.engine_starting_ai {
                     self.restart_engine_if_running();
                 }
@@ -3456,12 +3549,13 @@ impl VoiceChangerApp {
             if let Some(index_path) = &index_path {
                 let index_name = index_path.display().to_string();
                 let rate = self.rvc_index_rate * 100.0;
+                let protect = self.rvc_protect * 100.0;
                 ui_kit::hint_text(
                     ui,
                     &lf!(
                         l,
-                        "FAISS retrieval index: {index_name} (blend {rate:.0}%)",
-                        "Índice de retrieval FAISS: {index_name} (mistura {rate:.0}%)"
+                        "FAISS retrieval index: {index_name} (blend {rate:.0}%, protect {protect:.0}% — 50% = off)",
+                        "Índice de retrieval FAISS: {index_name} (mistura {rate:.0}%, protect {protect:.0}% — 50% = desligado)"
                     ),
                 );
             }
@@ -4885,6 +4979,7 @@ impl VoiceChangerApp {
             rvc_chunk_ms: self.rvc_chunk_ms.unwrap_or(vc_rvc::DEFAULT_CHUNK_MS),
             rvc_transpose: self.rvc_transpose,
             rvc_index_rate: self.rvc_index_rate,
+            rvc_protect: self.rvc_protect,
             rvc_level_match: self.rvc_level_match,
             rvc_noise_filter: self.rvc_noise_filter,
             engine,
@@ -5025,6 +5120,18 @@ impl VoiceChangerApp {
 }
 
 impl VoiceChangerApp {
+    /// Updates the smoothed noise-gate input readout from the raw microphone
+    /// peak (`SharedAudio::input_peak`, written by the capture callback).
+    fn poll_gate_meter(&mut self, ctx: &egui::Context) {
+        let dt = ctx.input(|input| input.stable_dt).clamp(0.001, 0.25);
+        let target = if self.engine.is_some() {
+            peak_to_dbfs(self.shared.input_peak())
+        } else {
+            -120.0
+        };
+        self.gate_meter_db = gate_meter_step(self.gate_meter_db, target, dt);
+    }
+
     /// Draws the whole app UI (shared by eframe and the headless screenshot test).
     fn draw(&mut self, ui: &mut egui::Ui) {
         ui.ctx().request_repaint_after(Duration::from_millis(50));
@@ -5042,6 +5149,7 @@ impl VoiceChangerApp {
         self.track_window_geometry(ui.ctx());
         self.poll_cable_install();
         self.poll_base_check();
+        self.poll_gate_meter(ui.ctx());
         self.poll_base_download();
         self.poll_engine_start();
         self.poll_converter();
@@ -5161,6 +5269,7 @@ mod tests {
             rvc_chunk_ms: 300,
             rvc_transpose: -2.0,
             rvc_index_rate: 0.75,
+            rvc_protect: 0.33,
             rvc_level_match: 0.75,
             rvc_noise_filter: true,
             ..DiagnosticsInput::default()
@@ -5181,6 +5290,7 @@ mod tests {
             "rvc_chunk_ms: 300",
             "rvc_transpose: -2.0",
             "rvc_index_rate: 0.75",
+            "rvc_protect: 0.33",
             "rvc_level_match: 0.75",
             "rvc_noise_filter: true",
             "engine: off",
@@ -5234,5 +5344,30 @@ mod tests {
         }
         assert!(!running.contains("engine: off"));
         assert!(!running.contains('\u{fffd}'));
+    }
+
+    #[test]
+    fn gate_meter_converts_peak_to_dbfs_and_smooths_attack_release() {
+        assert_eq!(peak_to_dbfs(0.0), -120.0);
+        assert_eq!(peak_to_dbfs(1e-9), -120.0);
+        assert_eq!(peak_to_dbfs(f32::NAN), -120.0);
+        assert!((peak_to_dbfs(1.0) - 0.0).abs() < 1e-4);
+        assert!((peak_to_dbfs(0.5) - (-6.0206)).abs() < 1e-3);
+        assert!((peak_to_dbfs(0.01) - (-40.0)).abs() < 1e-3);
+        assert_eq!(peak_to_dbfs(2.0), 0.0, "clamped to full scale");
+
+        // Attack: from silence toward -20 dBFS, one 30 ms time constant covers
+        // ~63 % of the gap; release back to -120 dBFS moves much more slowly.
+        let attack = gate_meter_step(-120.0, -20.0, 0.03);
+        let attack_fraction = (attack + 120.0) / 100.0;
+        assert!((attack_fraction - 0.632).abs() < 0.01, "{attack_fraction}");
+        let release = gate_meter_step(-20.0, -120.0, 0.03);
+        let release_fraction = (release + 120.0) / 100.0;
+        assert!((release_fraction - 0.887).abs() < 0.01, "{release_fraction}");
+        assert!(release > attack.max(-100.0), "release must trail the attack");
+        // Zero elapsed time never moves the reading; long silence settles at -120.
+        assert_eq!(gate_meter_step(-35.0, -10.0, 0.0), -35.0);
+        let settled = (0..200).fold(-30.0_f32, |db, _| gate_meter_step(db, -120.0, 0.05));
+        assert!(settled < -110.0, "settled at {settled}");
     }
 }

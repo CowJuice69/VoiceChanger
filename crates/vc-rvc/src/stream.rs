@@ -57,7 +57,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use vc_neural::{NeuralError, NeuralStats, NeuralStream};
 use vc_ort::Backend;
 
-use crate::faiss::DEFAULT_INDEX_RATE;
+use crate::faiss::{DEFAULT_INDEX_RATE, DEFAULT_PROTECT};
 use crate::{RvcError, RvcManifest, RvcPipeline};
 
 /// Default chunk duration for the real-time RVC stage (milliseconds).
@@ -363,6 +363,11 @@ pub struct RvcStreamOptions {
     /// `1.0` replaces every ContentVec frame with the retrieved neighbours).
     /// Ignored when the voice folder has no index.
     pub index_rate: f32,
+    /// Unvoiced-frame protection for index retrieval (official RVC `protect`,
+    /// clamped to `0..=0.5`): `0.5` = off (default, as in VCClient), below
+    /// `0.5` blends unvoiced frames (consonants, breaths) toward the original
+    /// ContentVec features. Only applies when the voice has an index.
+    pub protect: f32,
     /// RMS level matching mix rate (official RVC `rms_mix_rate`): `0.0` makes
     /// the output level follow the input envelope, `1.0` leaves it unchanged.
     pub rms_mix_rate: f32,
@@ -379,6 +384,7 @@ impl RvcStreamOptions {
             transpose_semitones: 0.0,
             chunk_ms: DEFAULT_CHUNK_MS,
             index_rate: DEFAULT_INDEX_RATE,
+            protect: DEFAULT_PROTECT,
             rms_mix_rate: 1.0,
             noise_filter: false,
         }
@@ -391,6 +397,7 @@ impl RvcStreamOptions {
 pub struct RvcStreamControl {
     pub transpose: TransposeHandle,
     pub index_rate: IndexRateHandle,
+    pub protect: ProtectHandle,
     pub rms_mix: RmsMixHandle,
     pub noise_filter: NoiseFilterHandle,
 }
@@ -432,12 +439,16 @@ pub fn spawn_rvc_stream(
     // Live-adjustable retrieval blend: `0.0` disables the FAISS index.
     let index_rate_ctrl = index_rate_handle(options.index_rate);
     let worker_index_rate = Arc::clone(&index_rate_ctrl);
+    // Live-adjustable unvoiced protection (official RVC `protect`).
+    let protect_ctrl = protect_handle(options.protect);
+    let worker_protect = Arc::clone(&protect_ctrl);
     // Live-adjustable RMS level matching (`rms_mix_rate`) and noise filter.
     let rms_mix_ctrl = rms_mix_handle(options.rms_mix_rate);
     let worker_rms_mix = Arc::clone(&rms_mix_ctrl);
     let noise_filter_ctrl = noise_filter_handle(options.noise_filter);
     let worker_noise_filter = Arc::clone(&noise_filter_ctrl);
     pipeline.set_index_rate(options.index_rate);
+    pipeline.set_protect(options.protect);
     pipeline.set_rms_mix_rate(options.rms_mix_rate);
     pipeline.set_noise_filter(options.noise_filter);
 
@@ -454,6 +465,7 @@ pub fn spawn_rvc_stream(
     let processor = move |frame: &mut [f32], _stats: &NeuralStats| -> Result<(), NeuralError> {
         let transpose = f32::from_bits(worker_transpose.load(Ordering::Relaxed));
         pipeline.set_index_rate(f32::from_bits(worker_index_rate.load(Ordering::Relaxed)));
+        pipeline.set_protect(f32::from_bits(worker_protect.load(Ordering::Relaxed)));
         pipeline.set_rms_mix_rate(f32::from_bits(worker_rms_mix.load(Ordering::Relaxed)));
         pipeline.set_noise_filter(worker_noise_filter.load(Ordering::Relaxed));
         processor
@@ -490,6 +502,7 @@ pub fn spawn_rvc_stream(
         RvcStreamControl {
             transpose,
             index_rate: index_rate_ctrl,
+            protect: protect_ctrl,
             rms_mix: rms_mix_ctrl,
             noise_filter: noise_filter_ctrl,
         },
@@ -551,6 +564,35 @@ fn clamp_index_rate(index_rate: f32) -> f32 {
         index_rate.clamp(0.0, 1.0)
     } else {
         0.0
+    }
+}
+
+/// Shared, live-adjustable unvoiced-frame protection for index retrieval
+/// (official RVC `protect`, `0.5` = off), stored as the bits of an `f32`.
+/// The worker reads it once per chunk.
+pub type ProtectHandle = Arc<AtomicU32>;
+
+/// Creates a [`ProtectHandle`] (finite values clamped to `0..=0.5`;
+/// non-finite values become `0.5` = off).
+pub fn protect_handle(protect: f32) -> ProtectHandle {
+    Arc::new(AtomicU32::new(clamp_protect(protect).to_bits()))
+}
+
+/// Updates a [`ProtectHandle`]; the worker picks it up on its next chunk.
+pub fn set_protect(handle: &ProtectHandle, protect: f32) {
+    handle.store(clamp_protect(protect).to_bits(), Ordering::Relaxed);
+}
+
+/// Current unvoiced protection stored in a [`ProtectHandle`].
+pub fn protect(handle: &ProtectHandle) -> f32 {
+    f32::from_bits(handle.load(Ordering::Relaxed))
+}
+
+fn clamp_protect(protect: f32) -> f32 {
+    if protect.is_finite() {
+        protect.clamp(0.0, 0.5)
+    } else {
+        DEFAULT_PROTECT
     }
 }
 
@@ -616,6 +658,8 @@ mod tests {
         assert_eq!(options.chunk_ms, 300);
         assert_eq!(options.transpose_semitones, 0.0);
         assert_eq!(options.index_rate, crate::DEFAULT_INDEX_RATE);
+        assert_eq!(options.protect, crate::DEFAULT_PROTECT);
+        assert_eq!(options.protect, 0.5);
         assert_eq!(options.rms_mix_rate, 1.0);
         assert!(!options.noise_filter);
     }
@@ -630,6 +674,21 @@ mod tests {
         assert_eq!(index_rate(&handle), 0.0);
         set_index_rate(&handle, f32::NAN);
         assert_eq!(index_rate(&handle), 0.0);
+    }
+
+    #[test]
+    fn protect_handle_clamps_to_half_and_defaults_off() {
+        let handle = protect_handle(0.33);
+        assert!((protect(&handle) - 0.33).abs() < 1e-6);
+        set_protect(&handle, 0.5);
+        assert_eq!(protect(&handle), 0.5);
+        set_protect(&handle, 0.9);
+        assert_eq!(protect(&handle), 0.5);
+        set_protect(&handle, -1.0);
+        assert_eq!(protect(&handle), 0.0);
+        set_protect(&handle, f32::NAN);
+        assert_eq!(protect(&handle), 0.5);
+        assert_eq!(protect(&protect_handle(f32::INFINITY)), 0.5);
     }
 
     #[test]

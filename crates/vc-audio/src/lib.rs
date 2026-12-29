@@ -236,6 +236,16 @@ impl AudioEngine {
         }
     }
 
+    /// Updates the RVC unvoiced-frame protection for index retrieval (official
+    /// RVC `protect`, 0.5 = off; below 0.5 keeps unvoiced frames closer to the
+    /// original ContentVec features) live from the next chunk. No-op when the
+    /// engine is not running an RVC voice (or the voice has no index).
+    pub fn set_rvc_protect(&self, protect: f32) {
+        if let Some(control) = &self.rvc_control {
+            vc_rvc::set_protect(&control.protect, protect);
+        }
+    }
+
     /// Updates the RVC RMS level matching mix rate (`rms_mix_rate`:
     /// 0 = output follows the input level, 1 = off) live from the next chunk.
     pub fn set_rvc_rms_mix_rate(&self, rate: f32) {
@@ -265,6 +275,9 @@ pub struct RvcEngineOptions {
     pub chunk_ms: u32,
     /// FAISS retrieval blend for the optional `.index` (0 disables it).
     pub index_rate: f32,
+    /// Unvoiced-frame protection for index retrieval (official RVC `protect`,
+    /// 0..=0.5; 0.5 = off).
+    pub protect: f32,
     /// RMS level matching mix rate (`rms_mix_rate`, 0 = follow input level,
     /// 1 = off).
     pub rms_mix_rate: f32,
@@ -412,6 +425,7 @@ impl AudioEngine {
                 transpose_semitones: rvc.transpose_semitones,
                 chunk_ms: rvc.chunk_ms,
                 index_rate: rvc.index_rate,
+                protect: rvc.protect,
                 rms_mix_rate: rvc.rms_mix_rate,
                 noise_filter: rvc.noise_filter,
             };

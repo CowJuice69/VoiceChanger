@@ -212,6 +212,9 @@ pub struct AppSettings {
     /// FAISS retrieval blend for RVC voices with a `.index` file, 0..=1
     /// (`None` = default 0.75).
     pub rvc_index_rate: Option<f32>,
+    /// Unvoiced-frame protection for RVC index retrieval (official RVC
+    /// `protect`, 0..=0.5; `0.5` or `None` = off).
+    pub rvc_protect: Option<f32>,
     /// RVC level matching strength, 0..=1 (`0` = off, `None` = off). The output
     /// follows the input RMS envelope (`rms_mix_rate = 1 - strength`).
     pub rvc_level_match: Option<f32>,
@@ -446,6 +449,7 @@ mod tests {
             rvc_transpose: 3.0,
             rvc_chunk_ms: Some(500),
             rvc_index_rate: Some(0.5),
+            rvc_protect: Some(0.33),
             rvc_level_match: Some(0.75),
             rvc_noise_filter: Some(true),
             language: Some("pt".to_string()),
@@ -476,6 +480,7 @@ mod tests {
         assert_eq!(loaded.rvc_transpose, 3.0);
         assert_eq!(loaded.rvc_chunk_ms, Some(500));
         assert_eq!(loaded.rvc_index_rate, Some(0.5));
+        assert_eq!(loaded.rvc_protect, Some(0.33));
         assert_eq!(loaded.rvc_level_match, Some(0.75));
         assert_eq!(loaded.rvc_noise_filter, Some(true));
         assert_eq!(loaded.language.as_deref(), Some("pt"));
@@ -501,6 +506,7 @@ mod tests {
         assert_eq!(loaded.window_pos, None);
         assert_eq!(loaded.close_to_tray, None);
         assert_eq!(loaded.rvc_index_rate, None);
+        assert_eq!(loaded.rvc_protect, None);
         assert_eq!(loaded.rvc_level_match, None);
         assert_eq!(loaded.rvc_noise_filter, None);
         let _ = fs::remove_dir_all(&dir);

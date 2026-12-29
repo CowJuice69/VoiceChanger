@@ -34,7 +34,8 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let use_neural = args.iter().any(|arg| arg == "--neural");
     // `--rvc <model_dir> <shared_dir> [transpose_semitones] [chunk_ms]
-    // [index_rate] [rms_mix_rate] [noise_filter]` runs the real RVC streaming pipeline through the audio engine.
+    // [index_rate] [rms_mix_rate] [noise_filter] [protect]` runs the real RVC
+    // streaming pipeline through the audio engine.
     let rvc = args
         .iter()
         .position(|arg| arg == "--rvc")
@@ -60,6 +61,10 @@ fn main() {
             noise_filter: args
                 .get(pos + 7)
                 .is_some_and(|value| matches!(value.as_str(), "1" | "true" | "on")),
+            protect: args
+                .get(pos + 8)
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(vc_rvc::DEFAULT_PROTECT),
         });
 
     let models_root = std::env::temp_dir().join(format!("vc-probe-models-{}", std::process::id()));
