@@ -16,9 +16,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use serde::Deserialize;
 
 /// File name of the converter pack attached to the GitHub release.
-pub const PACK_FILE_NAME: &str = "VoiceChanger-Converter-Pack-0.8.0-beta.6-windows-x64.zip";
+pub const PACK_FILE_NAME: &str = "VoiceChanger-Converter-Pack-0.8.0-beta.7-windows-x64.zip";
 /// Download URL of the converter pack (same release as the app).
-pub const PACK_URL: &str = "https://github.com/CowJuice69/VoiceChanger/releases/download/v0.8.0-beta.6/VoiceChanger-Converter-Pack-0.8.0-beta.6-windows-x64.zip";
+pub const PACK_URL: &str = "https://github.com/CowJuice69/VoiceChanger/releases/download/v0.8.0-beta.7/VoiceChanger-Converter-Pack-0.8.0-beta.7-windows-x64.zip";
 /// Pinned size (bytes) of the converter pack zip.
 pub const PACK_SIZE: u64 = 212_250_761;
 /// Pinned SHA-256 (lowercase hex) of the converter pack zip.
