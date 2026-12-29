@@ -209,8 +209,7 @@ pub struct AudioEngine {
     _output: cpal::Stream,
     pub info: EngineInfo,
     neural_stats: Option<Arc<NeuralStats>>,
-    rvc_transpose: Option<vc_rvc::TransposeHandle>,
-    rvc_index_rate: Option<vc_rvc::IndexRateHandle>,
+    rvc_control: Option<vc_rvc::RvcStreamControl>,
 }
 
 impl AudioEngine {
@@ -223,8 +222,8 @@ impl AudioEngine {
     /// it from the next chunk, with no engine restart or model reload. No-op
     /// when the engine is not running an RVC voice.
     pub fn set_rvc_transpose(&self, semitones: f32) {
-        if let Some(handle) = &self.rvc_transpose {
-            vc_rvc::set_transpose(handle, semitones);
+        if let Some(control) = &self.rvc_control {
+            vc_rvc::set_transpose(&control.transpose, semitones);
         }
     }
 
@@ -232,8 +231,23 @@ impl AudioEngine {
     /// live: the worker applies it from the next chunk. No-op when the engine
     /// is not running an RVC voice (or the voice has no index).
     pub fn set_rvc_index_rate(&self, index_rate: f32) {
-        if let Some(handle) = &self.rvc_index_rate {
-            vc_rvc::set_index_rate(handle, index_rate);
+        if let Some(control) = &self.rvc_control {
+            vc_rvc::set_index_rate(&control.index_rate, index_rate);
+        }
+    }
+
+    /// Updates the RVC RMS level matching mix rate (`rms_mix_rate`:
+    /// 0 = output follows the input level, 1 = off) live from the next chunk.
+    pub fn set_rvc_rms_mix_rate(&self, rate: f32) {
+        if let Some(control) = &self.rvc_control {
+            vc_rvc::set_rms_mix(&control.rms_mix, rate);
+        }
+    }
+
+    /// Enables/disables the RVC input noise filter live from the next chunk.
+    pub fn set_rvc_noise_filter(&self, enabled: bool) {
+        if let Some(control) = &self.rvc_control {
+            vc_rvc::set_noise_filter(&control.noise_filter, enabled);
         }
     }
 }
@@ -251,6 +265,11 @@ pub struct RvcEngineOptions {
     pub chunk_ms: u32,
     /// FAISS retrieval blend for the optional `.index` (0 disables it).
     pub index_rate: f32,
+    /// RMS level matching mix rate (`rms_mix_rate`, 0 = follow input level,
+    /// 1 = off).
+    pub rms_mix_rate: f32,
+    /// Enables the RVC input noise filter (100 Hz high-pass + 7.6 kHz low-pass).
+    pub noise_filter: bool,
 }
 
 /// Options for opening the audio engine.
@@ -385,8 +404,7 @@ impl AudioEngine {
         // here degrades gracefully to the DSP-only path, with a warning the
         // caller can show.
         let mut neural_warning = None;
-        let mut rvc_transpose: Option<vc_rvc::TransposeHandle> = None;
-        let mut rvc_index_rate: Option<vc_rvc::IndexRateHandle> = None;
+        let mut rvc_control: Option<vc_rvc::RvcStreamControl> = None;
         let neural = if let Some(rvc) = &options.rvc {
             let stream_options = vc_rvc::RvcStreamOptions {
                 model_dir: rvc.model_dir.clone(),
@@ -394,11 +412,12 @@ impl AudioEngine {
                 transpose_semitones: rvc.transpose_semitones,
                 chunk_ms: rvc.chunk_ms,
                 index_rate: rvc.index_rate,
+                rms_mix_rate: rvc.rms_mix_rate,
+                noise_filter: rvc.noise_filter,
             };
             match vc_rvc::spawn_rvc_stream(&stream_options, input_config.sample_rate) {
-                Ok((stream, transpose, index_rate)) => {
-                    rvc_transpose = Some(transpose);
-                    rvc_index_rate = Some(index_rate);
+                Ok((stream, control)) => {
+                    rvc_control = Some(control);
                     Some(stream)
                 }
                 Err(err) => {
@@ -486,8 +505,7 @@ impl AudioEngine {
             _output: output_stream,
             info,
             neural_stats,
-            rvc_transpose,
-            rvc_index_rate,
+            rvc_control,
         })
     }
 }

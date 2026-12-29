@@ -201,6 +201,8 @@ struct DiagnosticsInput {
     rvc_chunk_ms: u32,
     rvc_transpose: f32,
     rvc_index_rate: f32,
+    rvc_level_match: f32,
+    rvc_noise_filter: bool,
     engine: Option<EngineDiagnostics>,
     engine_loading: bool,
     engine_error: Option<String>,
@@ -256,6 +258,8 @@ fn format_diagnostics(input: &DiagnosticsInput) -> String {
     let _ = writeln!(out, "rvc_chunk_ms: {}", input.rvc_chunk_ms);
     let _ = writeln!(out, "rvc_transpose: {:.1}", input.rvc_transpose);
     let _ = writeln!(out, "rvc_index_rate: {:.2}", input.rvc_index_rate);
+    let _ = writeln!(out, "rvc_level_match: {:.2}", input.rvc_level_match);
+    let _ = writeln!(out, "rvc_noise_filter: {}", input.rvc_noise_filter);
     match &input.engine {
         Some(engine) => {
             let _ = writeln!(out, "engine: running");
@@ -506,6 +510,10 @@ struct VoiceChangerApp {
     rvc_chunk_ms: Option<u32>,
     /// FAISS retrieval blend for RVC voices with an `.index` (0..=1).
     rvc_index_rate: f32,
+    /// RVC level matching strength (0 = off, 1 = output follows input level).
+    rvc_level_match: f32,
+    /// RVC input noise filter (100 Hz high-pass + 7.6 kHz low-pass).
+    rvc_noise_filter: bool,
     rvc_notice: Option<String>,
     /// Whether the voice dropdown is expanded (inline list under the field).
     voice_menu_open: bool,
@@ -613,6 +621,12 @@ impl VoiceChangerApp {
             .filter(|rate| rate.is_finite())
             .unwrap_or(vc_rvc::DEFAULT_INDEX_RATE)
             .clamp(0.0, 1.0);
+        let rvc_level_match = settings
+            .rvc_level_match
+            .filter(|strength| strength.is_finite())
+            .unwrap_or(0.0)
+            .clamp(0.0, 1.0);
+        let rvc_noise_filter = settings.rvc_noise_filter.unwrap_or(false);
         let mut rvc_notice = None;
         let mut rvc_selected = settings.rvc_model.clone();
         if let Some(selected) = rvc_selected.clone()
@@ -721,6 +735,8 @@ impl VoiceChangerApp {
             rvc_transpose,
             rvc_chunk_ms,
             rvc_index_rate,
+            rvc_level_match,
+            rvc_noise_filter,
             rvc_notice,
             voice_menu_open: false,
             block_menu_open: false,
@@ -784,6 +800,8 @@ impl VoiceChangerApp {
             rvc_transpose: self.rvc_transpose,
             rvc_chunk_ms: self.rvc_chunk_ms,
             rvc_index_rate: Some(self.rvc_index_rate),
+            rvc_level_match: Some(self.rvc_level_match),
+            rvc_noise_filter: Some(self.rvc_noise_filter),
             language: Some(self.lang.code().to_string()),
             noise_suppression: Some(self.noise_suppression),
             close_to_tray: Some(self.close_to_tray),
@@ -1259,6 +1277,8 @@ impl VoiceChangerApp {
                     transpose_semitones: self.rvc_transpose,
                     chunk_ms: self.rvc_chunk_ms.unwrap_or(vc_rvc::DEFAULT_CHUNK_MS),
                     index_rate: self.rvc_index_rate,
+                    rms_mix_rate: 1.0 - self.rvc_level_match,
+                    noise_filter: self.rvc_noise_filter,
                 });
             (None, rvc)
         } else {
@@ -3148,6 +3168,98 @@ impl VoiceChangerApp {
                 .store(noise_suppression, Ordering::Relaxed);
             self.mark_dirty();
         }
+        // Noise filter (high-pass/low-pass on the RVC input), gate threshold
+        // and level matching (RVC rms_mix_rate) — all apply live from the next block.
+        let mut noise_filter = self.rvc_noise_filter;
+        if ui
+            .checkbox(
+                &mut noise_filter,
+                lt!(
+                    l,
+                    "Noise filter — high-pass 100 Hz + low-pass 7.6 kHz before the AI voice",
+                    "Filtro de ruído — passa-altas 100 Hz + passa-baixas 7,6 kHz antes da voz IA"
+                ),
+            )
+            .on_hover_text(lt!(
+                l,
+                "Removes desk rumble, air-conditioning hum and very high hiss from the 16 kHz input before ContentVec/RMVPE (4th-order Butterworth, same as VCClient). Applies from the next block; no effect on the DSP-only voice effects.",
+                "Remove ruído de mesa, zumbido de ar condicionado e chiado muito agudo da entrada de 16 kHz antes do ContentVec/RMVPE (Butterworth de 4.ª ordem, como no VCClient). Aplica-se a partir do próximo bloco; sem efeito nos efeitos de voz só DSP."
+            ))
+            .changed()
+        {
+            self.rvc_noise_filter = noise_filter;
+            self.mark_dirty();
+            if let Some(engine) = &self.engine {
+                engine.set_rvc_noise_filter(noise_filter);
+            } else if self.engine_start_rx.is_some() && self.engine_starting_ai {
+                self.restart_engine_if_running();
+            }
+        }
+        let mut gate_changed = false;
+        ui.horizontal(|ui| {
+            ui_kit::micro_label(ui, lt!(l, "NOISE GATE", "PORTÃO DE RUÍDO"));
+            ui.add_space(6.0);
+            ui.spacing_mut().slider_width = 150.0;
+            if ui
+                .add(
+                    egui::Slider::new(&mut self.params.gate_threshold_db, -80.0..=0.0)
+                        .show_value(false)
+                        .step_by(1.0),
+                )
+                .on_hover_text(lt!(
+                    l,
+                    "RMS gate threshold: the microphone is cut below this level (opens at the threshold, closes below 70 % of it). Raise it 6–10 dB above the room noise shown in Advanced & diagnostics if background noise is being converted by the AI voice. Same control as Voice effects → Advanced effect settings → Gate.",
+                    "Limiar do portão RMS: o microfone é cortado abaixo deste nível (abre no limiar, fecha abaixo de 70 % dele). Sobe 6–10 dB acima do ruído da sala mostrado em Avançado e diagnóstico se o ruído de fundo estiver a ser convertido pela voz IA. É o mesmo controlo de Efeitos de voz → Configurações avançadas → Gate."
+                ))
+                .changed()
+            {
+                gate_changed = true;
+            }
+            ui_kit::value_pill(ui, &format!("{:.0} dB", self.params.gate_threshold_db));
+        });
+        if gate_changed {
+            self.selected_preset = None;
+            self.shared.params.store(&self.params);
+            self.mark_dirty();
+        }
+        let mut level_match_changed = false;
+        ui.horizontal(|ui| {
+            ui_kit::micro_label(
+                ui,
+                lt!(
+                    l,
+                    "LEVEL MATCHING (RVC ENVELOPE)",
+                    "NIVELAMENTO (ENVELOPE RVC)"
+                ),
+            );
+            ui.add_space(6.0);
+            ui.spacing_mut().slider_width = 150.0;
+            if ui
+                .add(
+                    egui::Slider::new(&mut self.rvc_level_match, 0.0..=1.0)
+                        .show_value(false)
+                        .step_by(0.05),
+                )
+                .on_hover_text(lt!(
+                    l,
+                    "Makes the AI output follow the level of your microphone (official RVC rms_mix_rate): quiet input between words comes out as quiet as it went in instead of at the model's own level. 0% off; 75% recommended for background noise between words; 100% matches the input level exactly (gain capped at +12 dB). Applies from the next block.",
+                    "Faz a saída da IA seguir o nível do microfone (rms_mix_rate oficial do RVC): a entrada baixa entre palavras sai tão baixa como entrou, em vez do nível do modelo. 0% desligado; 75% recomendado para ruído de fundo entre palavras; 100% iguala exatamente o nível de entrada (ganho limitado a +12 dB). Aplica-se a partir do próximo bloco."
+                ))
+                .changed()
+            {
+                level_match_changed = true;
+            }
+            ui_kit::value_pill(ui, &format!("{:.0}%", self.rvc_level_match * 100.0));
+        });
+        if level_match_changed {
+            self.mark_dirty();
+            let rate = 1.0 - self.rvc_level_match;
+            if let Some(engine) = &self.engine {
+                engine.set_rvc_rms_mix_rate(rate);
+            } else if self.engine_start_rx.is_some() && self.engine_starting_ai {
+                self.restart_engine_if_running();
+            }
+        }
         // Optional FAISS retrieval index shipped with the voice (or detected
         // automatically): blend amount applied to ContentVec features.
         if let Some(index_path) = &index_path {
@@ -4773,6 +4885,8 @@ impl VoiceChangerApp {
             rvc_chunk_ms: self.rvc_chunk_ms.unwrap_or(vc_rvc::DEFAULT_CHUNK_MS),
             rvc_transpose: self.rvc_transpose,
             rvc_index_rate: self.rvc_index_rate,
+            rvc_level_match: self.rvc_level_match,
+            rvc_noise_filter: self.rvc_noise_filter,
             engine,
             engine_loading: self.engine_start_rx.is_some(),
             engine_error: self.engine_error.clone(),
@@ -5047,6 +5161,8 @@ mod tests {
             rvc_chunk_ms: 300,
             rvc_transpose: -2.0,
             rvc_index_rate: 0.75,
+            rvc_level_match: 0.75,
+            rvc_noise_filter: true,
             ..DiagnosticsInput::default()
         };
         let off = format_diagnostics(&input);
@@ -5065,6 +5181,8 @@ mod tests {
             "rvc_chunk_ms: 300",
             "rvc_transpose: -2.0",
             "rvc_index_rate: 0.75",
+            "rvc_level_match: 0.75",
+            "rvc_noise_filter: true",
             "engine: off",
         ] {
             assert!(off.contains(needle), "missing {needle:?} in:\n{off}");

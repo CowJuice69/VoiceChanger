@@ -35,10 +35,11 @@ pub use pipeline::{
 };
 pub use stream::{
     CONTEXT_MS, DEFAULT_CHUNK_MS, IndexRateHandle, MAX_CHUNK_MS, MAX_LOOKAHEAD_MS, MIN_CHUNK_MS,
-    MIN_LOOKAHEAD_MS, PREFILL_CUSHION_MS, RvcStreamOptions, SILENCE_RMS, SOLA_SEARCH_MS, StreamPlan,
-    StreamProcessor, TransposeHandle, best_alignment, index_rate, index_rate_handle,
-    is_silent_window, set_index_rate, set_transpose, spawn_rvc_stream, stream_plan, transpose,
-    transpose_handle,
+    MIN_LOOKAHEAD_MS, NoiseFilterHandle, PREFILL_CUSHION_MS, RmsMixHandle, RvcStreamControl,
+    RvcStreamOptions, SILENCE_RMS, SOLA_SEARCH_MS, StreamPlan, StreamProcessor, TransposeHandle,
+    best_alignment, index_rate, index_rate_handle, is_silent_window, noise_filter,
+    noise_filter_handle, rms_mix, rms_mix_handle, set_index_rate, set_noise_filter, set_rms_mix,
+    set_transpose, spawn_rvc_stream, stream_plan, transpose, transpose_handle,
 };
 
 /// Folder (under `<models_root>/rvc/`) containing one `<id>/` folder per voice.

@@ -51,9 +51,13 @@ In **Step 2**, below **"Use as a microphone in Discord, OBS or games"**, click *
    - **`.pth` model (RVC WebUI / Applio — RVC v2 with f0, 40 or 48 kHz):** choose the file (or drag & drop it onto the window). The first time, the app downloads the **converter pack** (~212 MB: embedded Python + PyTorch CPU + the RVC exporter, SHA-256 verified), converts the model to ONNX and installs it for you. If a FAISS `.index` file sits next to the model, it is copied into the new voice folder and used for retrieval automatically (see step 4). If you cancel the download or the connection drops, the partial file is kept and the button becomes **Resume converter pack download** — nothing is downloaded twice.
    - **`.onnx` generator:** choose it, pick 40 or 48 kHz and install — no converter pack needed. A `.index` file next to the `.onnx` is copied too.
    You can also put a folder with `rvc.json` + the generator `.onnx` in `%APPDATA%\VoiceChanger\models\rvc\<name>\` yourself and click **Refresh** in the voice selector. Use only your own voice or voices you are allowed to use.
-3. Keep **Processing block** at **300 ms (recommended)** — or press **Minimum latency** for the faster, lower-quality 100 ms mode. **Noise suppression (RNNoise)** is on by default: it removes background noise from the microphone before the AI voice (checkbox under the Processing block; 48 kHz only, other capture rates bypass it).
-4. If the voice has a FAISS `.index` file (retrieval), an **Index retrieval (FAISS)** slider appears under the processing options — **75 %** is the RVC default, **0 %** turns retrieval off. It blends each ContentVec frame with its 8 nearest neighbours from the `.index` before the generator; changes apply live from the next block.
-5. Click **Turn On VoiceChanger**. The first load takes ~5–8 s; the green strip shows **AI voice active** with live statistics. If the AI can't keep up, the app falls back to the effects by itself and tells you why.
+3. Keep **Processing block** at **300 ms (recommended)** — or press **Minimum latency** for the faster, lower-quality 100 ms mode. **Noise suppression (RNNoise)** is on by default: it removes background noise from the microphone before the AI voice (checkbox under the Processing block; 48 kHz only, other capture rates bypass it). **Noise filter** (high-pass 100 Hz + low-pass 7.6 kHz) removes rumble, hum and high hiss from the AI input.
+4. If background noise still reaches the AI voice, use the noise controls in **Real voice (AI)**:
+   - **NOISE GATE** threshold: raise it 6–10 dB above your room noise (check the input meter under *Advanced & diagnostics*; typical quiet rooms are around -60 dBFS, so try -40 to -35 dB). Pauses then stay truly silent instead of being converted into whisper-like noise.
+   - **LEVEL MATCHING (RVC ENVELOPE)**: 0 % is off; **75 %** is recommended when you hear noise between words. It makes the output follow your microphone level (official RVC `rms_mix_rate`), so quiet gaps come out as quiet as they went in (gain capped at +12 dB).
+   - **Noise filter**: tick it to cut desk rumble / air-conditioning hum (below 100 Hz) and very high hiss (above 7.6 kHz) before the model.
+5. If the voice has a FAISS `.index` file (retrieval), an **Index retrieval (FAISS)** slider appears under the processing options — **75 %** is the RVC default, **0 %** turns retrieval off. It blends each ContentVec frame with its 8 nearest neighbours from the `.index` before the generator; changes apply live from the next block.
+6. Click **Turn On VoiceChanger**. The first load takes ~5–8 s; the green strip shows **AI voice active** with live statistics. If the AI can't keep up, the app falls back to the effects by itself and tells you why.
 
 See **[docs/MODELS.md](docs/MODELS.md)** for supported formats, `.pth`/`.onnx`/`.index` details, the full `rvc.json` reference and model troubleshooting.
 
@@ -81,7 +85,7 @@ Example `rvc.json` (`license` and `consent` are mandatory):
 - **No sound after installing VB-Cable** — the installer often switches the Windows default output to `CABLE Input`. Set your speakers/headphones back as the **default output** and your real mic as the **default input** (Sound Settings, or `Win+R` → `mmsys.cpl`), then restart your PC. The app's *"Listen on my headphones"* mode also picks a real speaker automatically.
 - **Discord/OBS doesn't list `CABLE Output`** — restart your PC to finish the VB-Cable installation; the header should show **✓ VB-Cable installed**.
 - **AI voice sounds rough or choppy** — keep the **300 ms** block (try 400–500 ms); `100 ms` is the turbo mode and trades quality for latency. Usually the AI voice needs a bit more delay than the effects.
-- **Background noise or hiss in the AI voice** — keep **Noise suppression (RNNoise)** ticked under the Processing block (it removes stationary noise before the AI voice), use headphones and prefer the **300 ms** block over *Minimum latency*. If needed, raise the **Gate** threshold under *Effects → Advanced effect settings* (e.g. -40 dB).
+- **Background noise or hiss in the AI voice** — keep **Noise suppression (RNNoise)** ticked, then, under the AI controls: raise the **NOISE GATE** threshold 6–10 dB above your room noise, set **LEVEL MATCHING** to **75 %** (quiet input between words stays quiet, like RVC's `rms_mix_rate`), and tick **Noise filter** if you have desk rumble or high hiss. Also use **headphones** (speakers loop the AI voice back into the mic), prefer the **300 ms** block over *Minimum latency*, and switch to another voice to check whether the model itself is breathy.
 - **The window vanished when I clicked X** — closing hides VoiceChanger in the notification area (system tray) so the voice keeps running; left-click the tray icon or right-click → **Show window**. Right-click → **Quit** really exits (or untick **Close window to the system tray** in *Advanced & diagnostics*).
 - **Microphone sounds silent or too quiet** — click **Test microphone** next to the On/Off status line: it listens for 2 seconds without playing anything back and reports the input peak and RMS in dBFS; almost no signal points to a muted mic or the wrong Windows input.
 - **Converter pack download paused** — if you canceled it or the connection dropped, choose the `.pth` model again and click **Resume converter pack download**; the download continues from where it stopped.
@@ -97,6 +101,7 @@ Example `rvc.json` (`license` and `consent` are mandatory):
 - **Where are my settings, voices and recordings?** In `%APPDATA%\VoiceChanger\` (`settings.json`, `presets.json`, `models\`, `recordings\`). Nothing is sent to any server.
 - **Does it keep working when the window is hidden?** Yes — audio runs on its own threads; closing the window hides the app in the tray, and the `Ctrl+Alt+1…8` / `Ctrl+Alt+V` / `Ctrl+Alt+M` hotkeys work from any app, including fullscreen games.
 - **Which voices can I use?** Only your own voice or voices with permission — `rvc.json` must declare `license` and `consent`.
+- **Why does the AI voice add noise between words?** RVC is a generator: it can turn low-level room or microphone noise into breathy sounds, and it outputs its own noise even for quiet input. Turn on the **Noise filter**, raise the **NOISE GATE** threshold above your room noise and try **LEVEL MATCHING** at 75 % (it follows your microphone level like the official RVC `rms_mix_rate`). A model trained on noisy audio can still sound breathy — try another voice to compare.
 - **Are `.index` files supported?** Yes — if a FAISS `.index` file (RVC retrieval index) is in the voice folder (or next to the model when you install it), VoiceChanger reads it in pure Rust and blends the retrieved target-voice features before the generator. The **Index retrieval (FAISS)** slider controls the blend (default 75 %). A voice without an `.index` still works normally.
 - **Why does Windows warn about the app?** It is not code-signed. The source is open (MIT) and you can inspect or build it.
 
@@ -106,7 +111,7 @@ Built with **Rust** (egui/eframe UI, cpal audio, ONNX Runtime + DirectML for AI)
 
 ```powershell
 cargo run -p vc-app --release          # run the app
-cargo test -p vc-dsp -p vc-presets -p vc-audio -p vc-cable -p vc-neural -p vc-rvc -p vc-app   # 121 tests + 3 ignored network tests
+cargo test -p vc-dsp -p vc-presets -p vc-audio -p vc-cable -p vc-neural -p vc-rvc -p vc-app   # 124 tests + 3 ignored network tests
 cargo about generate --offline about.hbs -o THIRD_PARTY_LICENSES.md   # refresh crate license texts
 ```
 

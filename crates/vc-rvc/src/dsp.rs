@@ -436,6 +436,176 @@ impl Default for NoiseRng {
     }
 }
 
+/// RVC input noise filter cutoffs (same defaults as VCClient's noise filter).
+pub const NOISE_FILTER_HIGHPASS_HZ: f32 = 100.0;
+pub const NOISE_FILTER_LOWPASS_HZ: f32 = 7_600.0;
+
+/// Stateful RMS-envelope level matching for the RVC output (official RVC
+/// `rms_mix_rate` / VCClient "level matching").
+///
+/// Scales the converted audio so its level follows the input's 10 ms RMS
+/// envelope (smoothed over 40 ms, gain capped at +12 dB). With `mix_rate = 0`
+/// quiet input between words comes out as quiet as it went in instead of at
+/// the model's own level; `mix_rate = 1` leaves the output unchanged.
+#[derive(Clone, Debug)]
+pub struct LevelMatch {
+    env_in: f64,
+    env_out: f64,
+    gain: f64,
+    fresh: bool,
+}
+
+impl Default for LevelMatch {
+    fn default() -> Self {
+        Self {
+            env_in: 0.0,
+            env_out: 0.0,
+            gain: 1.0,
+            fresh: true,
+        }
+    }
+}
+
+impl LevelMatch {
+    /// Forgets the smoothed envelopes (e.g. after a skipped/silent block).
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Scales `output` (aligned with `input`, both at `sample_rate`) so its RMS
+    /// envelope follows the input. `mix_rate` is RVC's `rms_mix_rate`:
+    /// 0 = output level matches the input, 1 = no change.
+    pub fn process(&mut self, input: &[f32], output: &mut [f32], sample_rate: f32, mix_rate: f32) {
+        let rate = if mix_rate.is_finite() {
+            mix_rate.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        if rate >= 1.0 {
+            return;
+        }
+        let len = input.len().min(output.len());
+        if len == 0 {
+            return;
+        }
+        let piece = ((sample_rate as f64 * 0.010).round() as usize).max(1);
+        // exp(-10 ms / 40 ms): one-pole envelope smoothing over 10 ms pieces.
+        let keep = (-0.010_f64 / 0.040).exp();
+        let power = (1.0 - f64::from(rate)) * 0.5;
+        let mut offset = 0;
+        while offset < len {
+            let n = piece.min(len - offset);
+            let input_piece = &input[offset..offset + n];
+            let output_piece = &mut output[offset..offset + n];
+            let input_power = input_piece
+                .iter()
+                .map(|&sample| f64::from(sample) * f64::from(sample))
+                .sum::<f64>()
+                / n as f64;
+            let output_power = output_piece
+                .iter()
+                .map(|&sample| f64::from(sample) * f64::from(sample))
+                .sum::<f64>()
+                / n as f64;
+            self.env_in = if self.fresh {
+                input_power
+            } else {
+                keep * self.env_in + (1.0 - keep) * input_power
+            };
+            self.env_out = if self.fresh {
+                output_power
+            } else {
+                keep * self.env_out + (1.0 - keep) * output_power
+            };
+            let gain = (self.env_in.max(1e-12) / self.env_out.max(1e-12))
+                .powf(power)
+                .min(4.0);
+            let start = if self.fresh { gain } else { self.gain };
+            let step = (gain - start) / n as f64;
+            for (index, sample) in output_piece.iter_mut().enumerate() {
+                *sample = (f64::from(*sample) * (start + step * (index as f64 + 1.0))) as f32;
+            }
+            self.gain = gain;
+            self.fresh = false;
+            offset += n;
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum BiquadKind {
+    LowPass,
+    HighPass,
+}
+
+/// Direct-form II transposed biquad used by the RVC noise filter.
+#[derive(Clone, Debug, Default)]
+struct Biquad {
+    b0: f64,
+    b1: f64,
+    b2: f64,
+    a1: f64,
+    a2: f64,
+    z1: f64,
+    z2: f64,
+}
+
+impl Biquad {
+    fn new(kind: BiquadKind, frequency: f32, sample_rate: f32, q: f64) -> Self {
+        let sample_rate = f64::from(sample_rate.max(1.0));
+        let freq = f64::from(frequency).clamp(10.0, sample_rate * 0.49);
+        let w0 = 2.0 * PI64 * freq / sample_rate;
+        let cos = w0.cos();
+        let alpha = w0.sin() / (2.0 * q);
+        let a0 = 1.0 + alpha;
+        let (b0, b1, b2) = match kind {
+            BiquadKind::LowPass => ((1.0 - cos) * 0.5, 1.0 - cos, (1.0 - cos) * 0.5),
+            BiquadKind::HighPass => ((1.0 + cos) * 0.5, -(1.0 + cos), (1.0 + cos) * 0.5),
+        };
+        Self {
+            b0: b0 / a0,
+            b1: b1 / a0,
+            b2: b2 / a0,
+            a1: -2.0 * cos / a0,
+            a2: (1.0 - alpha) / a0,
+            z1: 0.0,
+            z2: 0.0,
+        }
+    }
+
+    fn process(&mut self, buffer: &mut [f32]) {
+        for sample in buffer.iter_mut() {
+            let x = f64::from(*sample);
+            let y = self.b0 * x + self.z1;
+            self.z1 = self.b1 * x - self.a1 * y + self.z2;
+            self.z2 = self.b2 * x - self.a2 * y;
+            *sample = y as f32;
+        }
+    }
+}
+
+/// Builds a 4th-order Butterworth filter as two cascaded biquads
+/// (Q = 0.5412 and 1.3066).
+fn butterworth_4th(kind: BiquadKind, frequency: f32, sample_rate: f32) -> [Biquad; 2] {
+    [
+        Biquad::new(kind, frequency, sample_rate, 0.541_196_100_146_197),
+        Biquad::new(kind, frequency, sample_rate, 1.306_562_964_876_376_6),
+    ]
+}
+
+/// Applies the RVC input noise filter in place: 4th-order Butterworth
+/// high-pass at 100 Hz and low-pass at 7.6 kHz (same defaults as VCClient).
+/// Called on the 16 kHz audio before ContentVec/RMVPE/the generator.
+pub fn apply_noise_filter(buffer: &mut [f32], sample_rate: f32) {
+    for mut stage in butterworth_4th(BiquadKind::HighPass, NOISE_FILTER_HIGHPASS_HZ, sample_rate)
+    {
+        stage.process(buffer);
+    }
+    for mut stage in butterworth_4th(BiquadKind::LowPass, NOISE_FILTER_LOWPASS_HZ, sample_rate) {
+        stage.process(buffer);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -571,6 +741,100 @@ mod tests {
         let mut other = vec![0.0_f32; 16];
         c.fill_normal(&mut other);
         assert_ne!(&values[..16], other.as_slice());
+    }
+
+    #[test]
+    fn level_match_follows_input_envelope_and_can_be_disabled() {
+        let rate = 16_000.0_f32;
+        let piece = 160usize; // 10 ms at 16 kHz
+        let total = piece * 60;
+        let input: Vec<f32> = (0..total)
+            .map(|i| {
+                let amplitude = if i < total / 2 { 0.4 } else { 0.04 };
+                amplitude * (2.0 * PI * 440.0 * i as f32 / rate).sin()
+            })
+            .collect();
+        let output_orig: Vec<f32> = (0..total)
+            .map(|i| 0.2 * (2.0 * PI * 660.0 * i as f32 / rate).sin())
+            .collect();
+        let rms = |values: &[f32]| {
+            (values.iter().map(|v| v * v).sum::<f32>() / values.len().max(1) as f32).sqrt()
+        };
+        // mix_rate = 1 leaves the output untouched.
+        let mut out = output_orig.clone();
+        let mut matcher = LevelMatch::default();
+        matcher.process(&input, &mut out, rate, 1.0);
+        assert_eq!(out, output_orig);
+
+        // mix_rate = 0: the quiet half follows the input (about 20 dB quieter)
+        // and the loud half lands at the input RMS (~0.283).
+        let mut out = output_orig.clone();
+        let mut matcher = LevelMatch::default();
+        matcher.process(&input, &mut out, rate, 0.0);
+        let loud = rms(&out[piece * 10..total / 2 - piece * 2]);
+        let quiet = rms(&out[total / 2 + piece * 20..total - piece * 2]);
+        assert!((loud - 0.283).abs() < 0.04, "loud half RMS {loud}");
+        let ratio = quiet / loud;
+        assert!(
+            (0.05..0.2).contains(&ratio),
+            "quiet/loud ratio should be ~0.1, got {ratio} (loud {loud}, quiet {quiet})"
+        );
+
+        // mix_rate = 0.25 follows 75 % of the way: quiet ratio ~ 0.1^0.75.
+        let mut out = output_orig.clone();
+        let mut matcher = LevelMatch::default();
+        matcher.process(&input, &mut out, rate, 0.25);
+        let loud_partial = rms(&out[piece * 10..total / 2 - piece * 2]);
+        let quiet_partial = rms(&out[total / 2 + piece * 20..total - piece * 2]);
+        let ratio_partial = quiet_partial / loud_partial;
+        assert!(
+            (0.12..0.28).contains(&ratio_partial),
+            "partial quiet/loud ratio {ratio_partial}"
+        );
+
+        // Gain is capped at +12 dB (4x).
+        let loud_input = vec![0.4_f32; piece * 6];
+        let mut tiny_output = vec![0.001_f32; piece * 6];
+        let mut matcher = LevelMatch::default();
+        matcher.process(&loud_input, &mut tiny_output, rate, 0.0);
+        assert!(
+            tiny_output[piece * 2] <= 0.004_f32 * 1.05,
+            "gain cap exceeded: {}",
+            tiny_output[piece * 2]
+        );
+        // reset() makes the next call start fresh again.
+        matcher.reset();
+        let mut fresh = vec![0.001_f32; piece * 6];
+        matcher.process(&loud_input, &mut fresh, rate, 0.0);
+        assert!((fresh[0] - tiny_output[0]).abs() < 1e-9);
+    }
+
+    #[test]
+    fn noise_filter_removes_rumble_and_high_hiss_and_keeps_voice_band() {
+        let rms = |values: &[f32]| {
+            (values.iter().map(|v| v * v).sum::<f32>() / values.len().max(1) as f32).sqrt()
+        };
+        let gain_db = |freq: f32, rate: f32| {
+            let input = tone(freq, rate as u32, (rate as usize) / 2);
+            let mut filtered = input.clone();
+            apply_noise_filter(&mut filtered, rate);
+            let margin = filtered.len() / 8;
+            20.0 * (rms(&filtered[margin..filtered.len() - margin])
+                / rms(&input[margin..input.len() - margin]))
+                .log10()
+        };
+        // High-pass at 16 kHz: 40 Hz rumble is strongly attenuated, 1 kHz passes.
+        let low = gain_db(40.0, 16_000.0);
+        let voice = gain_db(1_000.0, 16_000.0);
+        assert!(low < -20.0, "40 Hz should be attenuated, got {low:.1} dB");
+        assert!(voice.abs() < 1.0, "1 kHz should pass, got {voice:.1} dB");
+        // Low-pass (tested at 48 kHz for headroom): 15 kHz hiss is removed, 1 kHz passes.
+        let high = gain_db(15_000.0, 48_000.0);
+        let voice48 = gain_db(1_000.0, 48_000.0);
+        assert!(high < -20.0, "15 kHz should be attenuated, got {high:.1} dB");
+        assert!(voice48.abs() < 1.0, "1 kHz should pass, got {voice48:.1} dB");
+        // Empty buffer is harmless.
+        apply_noise_filter(&mut [], 16_000.0);
     }
 
     #[test]

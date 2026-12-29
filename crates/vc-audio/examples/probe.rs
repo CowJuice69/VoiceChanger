@@ -33,8 +33,8 @@ fn median(values: &mut [f32]) -> Option<f32> {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let use_neural = args.iter().any(|arg| arg == "--neural");
-    // `--rvc <model_dir> <shared_dir> [transpose_semitones] [chunk_ms]` runs the
-    // real RVC streaming pipeline through the audio engine.
+    // `--rvc <model_dir> <shared_dir> [transpose_semitones] [chunk_ms]
+    // [index_rate] [rms_mix_rate] [noise_filter]` runs the real RVC streaming pipeline through the audio engine.
     let rvc = args
         .iter()
         .position(|arg| arg == "--rvc")
@@ -53,6 +53,13 @@ fn main() {
                 .get(pos + 5)
                 .and_then(|value| value.parse().ok())
                 .unwrap_or(vc_rvc::DEFAULT_INDEX_RATE),
+            rms_mix_rate: args
+                .get(pos + 6)
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(1.0),
+            noise_filter: args
+                .get(pos + 7)
+                .is_some_and(|value| matches!(value.as_str(), "1" | "true" | "on")),
         });
 
     let models_root = std::env::temp_dir().join(format!("vc-probe-models-{}", std::process::id()));

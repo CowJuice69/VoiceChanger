@@ -52,7 +52,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use vc_neural::{NeuralError, NeuralStats, NeuralStream};
 use vc_ort::Backend;
@@ -363,6 +363,12 @@ pub struct RvcStreamOptions {
     /// `1.0` replaces every ContentVec frame with the retrieved neighbours).
     /// Ignored when the voice folder has no index.
     pub index_rate: f32,
+    /// RMS level matching mix rate (official RVC `rms_mix_rate`): `0.0` makes
+    /// the output level follow the input envelope, `1.0` leaves it unchanged.
+    pub rms_mix_rate: f32,
+    /// Enables the RVC input noise filter (100 Hz high-pass + 7.6 kHz low-pass
+    /// on the 16 kHz input before ContentVec/RMVPE).
+    pub noise_filter: bool,
 }
 
 impl RvcStreamOptions {
@@ -373,8 +379,20 @@ impl RvcStreamOptions {
             transpose_semitones: 0.0,
             chunk_ms: DEFAULT_CHUNK_MS,
             index_rate: DEFAULT_INDEX_RATE,
+            rms_mix_rate: 1.0,
+            noise_filter: false,
         }
     }
+}
+
+/// Live handles for the streaming RVC stage; every change applies from the
+/// next chunk without reloading the models.
+#[derive(Clone)]
+pub struct RvcStreamControl {
+    pub transpose: TransposeHandle,
+    pub index_rate: IndexRateHandle,
+    pub rms_mix: RmsMixHandle,
+    pub noise_filter: NoiseFilterHandle,
 }
 
 /// Loads the RVC voice pack + shared models and spawns a real-time streaming
@@ -388,7 +406,7 @@ impl RvcStreamOptions {
 pub fn spawn_rvc_stream(
     options: &RvcStreamOptions,
     engine_rate: u32,
-) -> Result<(NeuralStream, TransposeHandle, IndexRateHandle), RvcError> {
+) -> Result<(NeuralStream, RvcStreamControl), RvcError> {
     if engine_rate < 8_000 {
         return Err(RvcError::new(format!(
             "capture rate {engine_rate} Hz is not supported by RVC"
@@ -412,9 +430,16 @@ pub fn spawn_rvc_stream(
     let transpose = transpose_handle(options.transpose_semitones);
     let worker_transpose = Arc::clone(&transpose);
     // Live-adjustable retrieval blend: `0.0` disables the FAISS index.
-    let index_rate_handle = index_rate_handle(options.index_rate);
-    let worker_index_rate = Arc::clone(&index_rate_handle);
+    let index_rate_ctrl = index_rate_handle(options.index_rate);
+    let worker_index_rate = Arc::clone(&index_rate_ctrl);
+    // Live-adjustable RMS level matching (`rms_mix_rate`) and noise filter.
+    let rms_mix_ctrl = rms_mix_handle(options.rms_mix_rate);
+    let worker_rms_mix = Arc::clone(&rms_mix_ctrl);
+    let noise_filter_ctrl = noise_filter_handle(options.noise_filter);
+    let worker_noise_filter = Arc::clone(&noise_filter_ctrl);
     pipeline.set_index_rate(options.index_rate);
+    pipeline.set_rms_mix_rate(options.rms_mix_rate);
+    pipeline.set_noise_filter(options.noise_filter);
 
     // Warm-up: DirectML compiles kernels/allocates buffers on the first real
     // inference of each session (measured seconds for the first call). Doing
@@ -429,12 +454,15 @@ pub fn spawn_rvc_stream(
     let processor = move |frame: &mut [f32], _stats: &NeuralStats| -> Result<(), NeuralError> {
         let transpose = f32::from_bits(worker_transpose.load(Ordering::Relaxed));
         pipeline.set_index_rate(f32::from_bits(worker_index_rate.load(Ordering::Relaxed)));
+        pipeline.set_rms_mix_rate(f32::from_bits(worker_rms_mix.load(Ordering::Relaxed)));
+        pipeline.set_noise_filter(worker_noise_filter.load(Ordering::Relaxed));
         processor
             .process(frame, |window| {
                 if is_silent_window(window) {
                     // Silent window: bypass ContentVec/RMVPE/generator so the
                     // pauses stay silent (turbo windows otherwise emit a faint
                     // hiss on pure silence) and skip the inference cost.
+                    pipeline.reset_level_match();
                     return Ok(vec![0.0_f32; window.len()]);
                 }
                 pipeline.convert(window, engine_rate, transpose)
@@ -457,7 +485,15 @@ pub fn spawn_rvc_stream(
     // The overlap lookahead adds latency that is not part of the chunk or the
     // cushion; report it so UI/probe estimates include it.
     stream.set_extra_latency_ms(plan.lookahead_ms(engine_rate));
-    Ok((stream, transpose, index_rate_handle))
+    Ok((
+        stream,
+        RvcStreamControl {
+            transpose,
+            index_rate: index_rate_ctrl,
+            rms_mix: rms_mix_ctrl,
+            noise_filter: noise_filter_ctrl,
+        },
+    ))
 }
 
 /// Shared, live-adjustable RVC pitch transposition (`f0_up_key` in semitones),
@@ -518,6 +554,52 @@ fn clamp_index_rate(index_rate: f32) -> f32 {
     }
 }
 
+/// Shared, live-adjustable RVC RMS level matching mix rate (`rms_mix_rate`),
+/// stored as the bits of an `f32`. The worker reads it once per chunk.
+pub type RmsMixHandle = Arc<AtomicU32>;
+
+/// Creates an [`RmsMixHandle`] (finite values clamped to `0..=1`; 1 = off).
+pub fn rms_mix_handle(rate: f32) -> RmsMixHandle {
+    Arc::new(AtomicU32::new(clamp_rms_mix(rate).to_bits()))
+}
+
+/// Updates an [`RmsMixHandle`]; the worker picks it up on its next chunk.
+pub fn set_rms_mix(handle: &RmsMixHandle, rate: f32) {
+    handle.store(clamp_rms_mix(rate).to_bits(), Ordering::Relaxed);
+}
+
+/// Current RMS mix rate stored in an [`RmsMixHandle`].
+pub fn rms_mix(handle: &RmsMixHandle) -> f32 {
+    f32::from_bits(handle.load(Ordering::Relaxed))
+}
+
+fn clamp_rms_mix(rate: f32) -> f32 {
+    if rate.is_finite() {
+        rate.clamp(0.0, 1.0)
+    } else {
+        1.0
+    }
+}
+
+/// Shared switch for the RVC input noise filter (100 Hz high-pass + 7.6 kHz
+/// low-pass on the 16 kHz input).
+pub type NoiseFilterHandle = Arc<AtomicBool>;
+
+/// Creates a [`NoiseFilterHandle`].
+pub fn noise_filter_handle(enabled: bool) -> NoiseFilterHandle {
+    Arc::new(AtomicBool::new(enabled))
+}
+
+/// Updates a [`NoiseFilterHandle`]; the worker picks it up on its next chunk.
+pub fn set_noise_filter(handle: &NoiseFilterHandle, enabled: bool) {
+    handle.store(enabled, Ordering::Relaxed);
+}
+
+/// Current noise filter switch stored in a [`NoiseFilterHandle`].
+pub fn noise_filter(handle: &NoiseFilterHandle) -> bool {
+    handle.load(Ordering::Relaxed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -534,6 +616,8 @@ mod tests {
         assert_eq!(options.chunk_ms, 300);
         assert_eq!(options.transpose_semitones, 0.0);
         assert_eq!(options.index_rate, crate::DEFAULT_INDEX_RATE);
+        assert_eq!(options.rms_mix_rate, 1.0);
+        assert!(!options.noise_filter);
     }
 
     #[test]
@@ -546,6 +630,25 @@ mod tests {
         assert_eq!(index_rate(&handle), 0.0);
         set_index_rate(&handle, f32::NAN);
         assert_eq!(index_rate(&handle), 0.0);
+    }
+
+    #[test]
+    fn rms_mix_and_noise_filter_handles_clamp_and_update() {
+        let mix = rms_mix_handle(0.25);
+        assert!((rms_mix(&mix) - 0.25).abs() < 1e-6);
+        set_rms_mix(&mix, 2.0);
+        assert_eq!(rms_mix(&mix), 1.0);
+        set_rms_mix(&mix, -1.0);
+        assert_eq!(rms_mix(&mix), 0.0);
+        set_rms_mix(&mix, f32::NAN);
+        assert_eq!(rms_mix(&mix), 1.0);
+
+        let filter = noise_filter_handle(false);
+        assert!(!noise_filter(&filter));
+        set_noise_filter(&filter, true);
+        assert!(noise_filter(&filter));
+        set_noise_filter(&filter, false);
+        assert!(!noise_filter(&filter));
     }
 
     #[test]

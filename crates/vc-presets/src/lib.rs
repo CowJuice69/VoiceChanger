@@ -212,6 +212,12 @@ pub struct AppSettings {
     /// FAISS retrieval blend for RVC voices with a `.index` file, 0..=1
     /// (`None` = default 0.75).
     pub rvc_index_rate: Option<f32>,
+    /// RVC level matching strength, 0..=1 (`0` = off, `None` = off). The output
+    /// follows the input RMS envelope (`rms_mix_rate = 1 - strength`).
+    pub rvc_level_match: Option<f32>,
+    /// Whether the RVC input noise filter (100 Hz high-pass + 7.6 kHz
+    /// low-pass) is enabled (`None` = off).
+    pub rvc_noise_filter: Option<bool>,
     /// UI language code (`"en"` or `"pt"`); `None` = English.
     pub language: Option<String>,
     /// Whether RNNoise background noise suppression runs before the AI voice
@@ -440,6 +446,8 @@ mod tests {
             rvc_transpose: 3.0,
             rvc_chunk_ms: Some(500),
             rvc_index_rate: Some(0.5),
+            rvc_level_match: Some(0.75),
+            rvc_noise_filter: Some(true),
             language: Some("pt".to_string()),
             noise_suppression: Some(false),
             close_to_tray: Some(false),
@@ -468,6 +476,8 @@ mod tests {
         assert_eq!(loaded.rvc_transpose, 3.0);
         assert_eq!(loaded.rvc_chunk_ms, Some(500));
         assert_eq!(loaded.rvc_index_rate, Some(0.5));
+        assert_eq!(loaded.rvc_level_match, Some(0.75));
+        assert_eq!(loaded.rvc_noise_filter, Some(true));
         assert_eq!(loaded.language.as_deref(), Some("pt"));
         assert_eq!(loaded.current.drive_db, 9.0);
 
@@ -491,6 +501,8 @@ mod tests {
         assert_eq!(loaded.window_pos, None);
         assert_eq!(loaded.close_to_tray, None);
         assert_eq!(loaded.rvc_index_rate, None);
+        assert_eq!(loaded.rvc_level_match, None);
+        assert_eq!(loaded.rvc_noise_filter, None);
         let _ = fs::remove_dir_all(&dir);
     }
 

@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
-use crate::dsp::{self, HOP_HUBERT, MelFrontend, NoiseRng, RVC_FPS, SR_16K};
+use crate::dsp::{self, HOP_HUBERT, LevelMatch, MelFrontend, NoiseRng, RVC_FPS, SR_16K};
 use crate::faiss::{DEFAULT_INDEX_RATE, FaissIndex, resolve_index_path};
 use crate::{BASE_CONTENTVEC_FILE, BASE_RMVPE_FILE, RVC_DIR, RVC_MANIFEST_FILE, RvcError};
 use vc_ort::{Backend, OrtInput, OrtSession};
@@ -208,6 +208,12 @@ pub struct RvcPipeline {
     /// Optional FAISS retrieval index (ContentVec-neighbour blending).
     index: Option<FaissIndex>,
     index_rate: f32,
+    /// RMS envelope level matching (`rms_mix_rate`; 1.0 = off).
+    level_match: LevelMatch,
+    rms_mix_rate: f32,
+    /// 4th-order Butterworth noise filter (100 Hz high-pass + 7.6 kHz low-pass)
+    /// on the 16 kHz input before ContentVec/RMVPE.
+    noise_filter: bool,
 }
 
 impl RvcPipeline {
@@ -282,6 +288,9 @@ impl RvcPipeline {
             rng: NoiseRng::default(),
             index,
             index_rate: DEFAULT_INDEX_RATE,
+            level_match: LevelMatch::default(),
+            rms_mix_rate: 1.0,
+            noise_filter: false,
         })
     }
 
@@ -306,6 +315,41 @@ impl RvcPipeline {
     /// Current retrieval blend (`0.75` by default).
     pub fn index_rate(&self) -> f32 {
         self.index_rate
+    }
+
+    /// Sets the RMS level matching mix rate (official RVC `rms_mix_rate`):
+    /// `0.0` makes the output level follow the input envelope (quiet input
+    /// between words comes out quiet), `1.0` leaves it unchanged. Values are
+    /// clamped to `0..=1`.
+    pub fn set_rms_mix_rate(&mut self, rate: f32) {
+        self.rms_mix_rate = if rate.is_finite() {
+            rate.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+    }
+
+    /// Current RMS level matching mix rate (`1.0` = off).
+    pub fn rms_mix_rate(&self) -> f32 {
+        self.rms_mix_rate
+    }
+
+    /// Forgets the smoothed level-matching envelopes (called after a skipped
+    /// silent block so the next live block starts fresh).
+    pub fn reset_level_match(&mut self) {
+        self.level_match.reset();
+    }
+
+    /// Enables/disables the RVC input noise filter (4th-order Butterworth
+    /// high-pass at 100 Hz + low-pass at 7.6 kHz, applied at 16 kHz before
+    /// ContentVec/RMVPE).
+    pub fn set_noise_filter(&mut self, enabled: bool) {
+        self.noise_filter = enabled;
+    }
+
+    /// Whether the RVC input noise filter is enabled.
+    pub fn noise_filter(&self) -> bool {
+        self.noise_filter
     }
 
     /// Backend actually used by the generator (`"DirectML (GPU)"` or
@@ -358,6 +402,9 @@ impl RvcPipeline {
             a16.resize(n16_needed, 0.0);
         } else {
             a16.truncate(n16_needed);
+        }
+        if self.noise_filter {
+            dsp::apply_noise_filter(&mut a16, SR_16K as f32);
         }
         times.resample_in_ms = resample_in_start.elapsed().as_secs_f32() * 1000.0;
 
@@ -485,6 +532,10 @@ impl RvcPipeline {
             engine_rate,
         );
         out.resize(out_len, 0.0);
+        if self.rms_mix_rate < 1.0 {
+            self.level_match
+                .process(input, &mut out, engine_rate as f32, self.rms_mix_rate);
+        }
         times.resample_out_ms = resample_out_start.elapsed().as_secs_f32() * 1000.0;
         times.total_ms = total_start.elapsed().as_secs_f32() * 1000.0;
         Ok((out, times))

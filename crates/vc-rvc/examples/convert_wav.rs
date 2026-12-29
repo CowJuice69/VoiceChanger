@@ -22,6 +22,8 @@ fn main() {
     let mut output = None;
     let mut transpose = 0.0_f32;
     let mut index_rate: Option<f32> = None;
+    let mut rms_mix_rate: Option<f32> = None;
+    let mut noise_filter = false;
     let mut backend = Backend::Auto;
     let mut manifest = RvcManifest {
         name: "Voz de teste".to_string(),
@@ -46,6 +48,8 @@ fn main() {
             "--output" => output = Some(PathBuf::from(next(&mut i))),
             "--transpose" => transpose = next(&mut i).parse().unwrap_or(0.0),
             "--index-rate" => index_rate = next(&mut i).parse().ok(),
+            "--rms-mix" => rms_mix_rate = next(&mut i).parse().ok(),
+            "--noise-filter" => noise_filter = true,
             "--sample-rate" => {
                 manifest.sample_rate = next(&mut i).parse().unwrap_or(40_000);
                 manifest.hop_length = manifest.sample_rate as usize / 100;
@@ -67,7 +71,7 @@ fn main() {
         (generator, shared, input, output)
     else {
         eprintln!(
-            "uso: convert_wav --generator <modelo.onnx> --shared <pasta_base> --input <in.wav> --output <out.wav> [--transpose 0] [--index-rate 0.75] [--backend auto|directml|ort-cpu] [--sample-rate 40000] [--hop 400]"
+            "uso: convert_wav --generator <modelo.onnx> --shared <pasta_base> --input <in.wav> --output <out.wav> [--transpose 0] [--index-rate 0.75] [--rms-mix 1.0] [--noise-filter] [--backend auto|directml|ort-cpu] [--sample-rate 40000] [--hop 400]"
         );
         std::process::exit(2);
     };
@@ -124,6 +128,10 @@ fn main() {
     if let Some(rate) = index_rate {
         pipeline.set_index_rate(rate);
     }
+    if let Some(rate) = rms_mix_rate {
+        pipeline.set_rms_mix_rate(rate);
+    }
+    pipeline.set_noise_filter(noise_filter);
     match pipeline.index_vectors() {
         Some(vectors) => println!(
             "índice FAISS: {vectors} vetores — index_rate {:.2}",
@@ -131,6 +139,11 @@ fn main() {
         ),
         None => println!("índice FAISS: nenhum (a pasta do modelo não tem .index)"),
     }
+    println!(
+        "controlo de ruído: rms_mix_rate {:.2}, filtro passa-altas/passa-baixas {}",
+        pipeline.rms_mix_rate(),
+        if pipeline.noise_filter() { "ligado" } else { "desligado" }
+    );
 
     let start = Instant::now();
     let converted = pipeline

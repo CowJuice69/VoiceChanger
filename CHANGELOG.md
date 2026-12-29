@@ -4,6 +4,12 @@ All notable changes of VoiceChanger. Detailed release notes for every version
 live in [`docs/releases/`](docs/releases/) (the same text published on GitHub
 Releases).
 
+## v0.8.0-beta.4 — 2026-12-29
+
+- **AI noise controls (inspired by w-okada/VCClient v3)** in *Real voice (AI)*: **Noise filter** checkbox (4th-order Butterworth 100 Hz high-pass + 7.6 kHz low-pass on the 16 kHz RVC input, off by default, live), **NOISE GATE** threshold slider (-80..0 dB, synced with the shared gate), **LEVEL MATCHING (RVC ENVELOPE)** slider (official RVC `rms_mix_rate`; 0 % off, 75 % recommended, +12 dB cap, live).
+- Settings `rvc_noise_filter`, `rvc_level_match`; live `RvcStreamControl` handles (`rms_mix`, `noise_filter`, plus transpose/index-rate); diagnostics report includes both.
+- Objective evaluation on the Egirl model: 75 % level matching output RMS 0.1129 → 0.0942 (input 0.0928) and envelope correlation 0.87 → 0.91; unit tests for level matching, envelope cap and filter response (40 Hz / 15 kHz > 20 dB attenuation, 1 kHz within 1 dB). README, TECHNICAL, release notes and home screenshot updated; no new dependencies. Tests: 124 passing (+3 ignored network tests).
+
 ## v0.8.0-beta.3 — 2026-12-28
 
 - **Voice model guide** (`docs/MODELS.md`): supported RVC v2 formats, adding voices (`.pth` converter, `.onnx`, manual), full `rvc.json` reference, FAISS `.index` retrieval (formats, auto-detection, slider, unsupported formats), license/consent and troubleshooting; linked from README, issue templates and the app.
