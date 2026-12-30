@@ -187,8 +187,92 @@ impl Preset {
                 gain_db: -2.0,
                 ..Preset::default()
             },
+            // Newer built-ins are appended after the original nine so the
+            // Ctrl+Alt+1..8 hotkey slots keep pointing at the same presets.
+            Preset {
+                name: "Baby".to_string(),
+                pitch_semitones: 9.0,
+                formant_semitones: 9.0,
+                gate_threshold_db: -45.0,
+                eq_low_db: -2.0,
+                eq_mid_db: 1.0,
+                eq_high_db: 2.5,
+                ..Preset::default()
+            },
+            Preset {
+                name: "Woman".to_string(),
+                pitch_semitones: 6.0,
+                formant_semitones: 5.0,
+                gate_threshold_db: -50.0,
+                eq_low_db: -2.0,
+                eq_mid_db: 1.5,
+                eq_high_db: 2.0,
+                ..Preset::default()
+            },
         ]
     }
+}
+
+/// Canonical English name of a built-in preset, accepting the localized
+/// Portuguese spellings that older builds saved in `presets.json`.
+fn builtin_canonical(name: &str) -> Option<&'static str> {
+    match name.trim() {
+        "Natural" => Some("Natural"),
+        "High" | "Agudo" => Some("High"),
+        "Deep" | "Grave" => Some("Deep"),
+        "Chipmunk" => Some("Chipmunk"),
+        "Monster" | "Monstro" => Some("Monster"),
+        "Radio" | "Rádio" => Some("Radio"),
+        "Robot" | "Robô" => Some("Robot"),
+        "Cave" | "Caverna" => Some("Cave"),
+        "Megaphone" | "Megafone" => Some("Megaphone"),
+        "Baby" | "Bebê" | "Bebe" => Some("Baby"),
+        "Woman" | "Mulher" => Some("Woman"),
+        _ => None,
+    }
+}
+
+/// Built-ins that existed before `Baby` and `Woman` were added.
+const ORIGINAL_BUILTINS: [&str; 9] = [
+    "Natural",
+    "High",
+    "Deep",
+    "Chipmunk",
+    "Monster",
+    "Radio",
+    "Robot",
+    "Cave",
+    "Megaphone",
+];
+
+/// Appends built-in presets introduced in newer versions to a `presets.json`
+/// saved by an older build. Only files that still contain all nine original
+/// built-ins are upgraded (so intentionally deleting a built-in is respected),
+/// and a new preset is skipped when a preset with that name (English or
+/// Portuguese) is already present. Returns `true` when the list changed.
+pub fn merge_new_builtins(list: &mut Vec<Preset>) -> bool {
+    let present = |list: &[Preset], canonical: &str| {
+        list.iter()
+            .any(|preset| builtin_canonical(&preset.name) == Some(canonical))
+    };
+    if !ORIGINAL_BUILTINS
+        .iter()
+        .all(|canonical| present(list, canonical))
+    {
+        return false;
+    }
+    let mut changed = false;
+    for preset in Preset::builtin() {
+        let Some(canonical) = builtin_canonical(&preset.name) else {
+            continue;
+        };
+        if ORIGINAL_BUILTINS.contains(&canonical) || present(list, canonical) {
+            continue;
+        }
+        list.push(preset);
+        changed = true;
+    }
+    changed
 }
 
 /// Persistent app settings stored in `settings.json`.
@@ -280,7 +364,13 @@ pub fn load_presets(dir: &Path) -> Vec<Preset> {
         && let Ok(list) = serde_json::from_str::<Vec<Preset>>(text.trim_start_matches('\u{feff}'))
         && !list.is_empty()
     {
-        return list.iter().map(Preset::sanitized).collect();
+        let mut presets: Vec<Preset> = list.iter().map(Preset::sanitized).collect();
+        // Older presets.json files predate Baby/Woman: append the new
+        // built-ins once and persist the upgraded list.
+        if merge_new_builtins(&mut presets) {
+            let _ = save_presets(dir, &presets);
+        }
+        return presets;
     }
     let builtins = Preset::builtin();
     let _ = save_presets(dir, &builtins);
@@ -345,11 +435,108 @@ mod tests {
         assert!(presets.iter().any(|p| p.reverb_mix > 0.2));
         assert!(presets.iter().any(|p| p.eq_low_db < -6.0));
         assert!(presets.iter().any(|p| p.drive_db > 6.0));
+        // Newer built-ins are appended after the original nine (hotkey slots
+        // Ctrl+Alt+1..8 keep pointing at Natural..Cave).
+        assert_eq!(
+            presets.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+            [
+                "Natural",
+                "High",
+                "Deep",
+                "Chipmunk",
+                "Monster",
+                "Radio",
+                "Robot",
+                "Cave",
+                "Megaphone",
+                "Baby",
+                "Woman"
+            ]
+        );
+        let baby = presets.iter().find(|p| p.name == "Baby").unwrap();
+        assert_eq!(baby.pitch_semitones, 9.0);
+        assert_eq!(baby.formant_semitones, 9.0);
+        assert!(baby.eq_high_db > 0.0);
+        let woman = presets.iter().find(|p| p.name == "Woman").unwrap();
+        assert_eq!(woman.pitch_semitones, 6.0);
+        assert_eq!(woman.formant_semitones, 5.0);
+        assert!(woman.eq_low_db < 0.0 && woman.eq_high_db > 0.0);
+        // Baby is higher-pitched than Woman, and both sit between High and
+        // the Chipmunk extreme (or at it) without being identical to them.
+        let high = presets.iter().find(|p| p.name == "High").unwrap();
+        assert!(baby.pitch_semitones > woman.pitch_semitones);
+        assert!(woman.pitch_semitones > high.pitch_semitones);
         for preset in &presets {
             assert!(!preset.name.trim().is_empty());
             let roundtrip = preset.to_dsp();
             assert_eq!(roundtrip, preset.to_dsp().clamped());
         }
+    }
+
+    #[test]
+    fn legacy_presets_gain_baby_and_woman_without_duplicates() {
+        let dir = temp_dir("merge-builtins");
+        let _ = fs::remove_dir_all(&dir);
+        let legacy: Vec<Preset> = Preset::builtin()
+            .into_iter()
+            .filter(|preset| preset.name != "Baby" && preset.name != "Woman")
+            .collect();
+        assert_eq!(legacy.len(), 9);
+
+        // An older presets.json (nine built-ins + a custom preset) gets the
+        // two new built-ins appended and saved back.
+        let mut with_custom = legacy.clone();
+        with_custom.push(Preset {
+            name: "Meu efeito".to_string(),
+            reverb_mix: 0.5,
+            ..Preset::default()
+        });
+        save_presets(&dir, &with_custom).unwrap();
+        let loaded = load_presets(&dir);
+        assert_eq!(loaded.len(), with_custom.len() + 2);
+        assert_eq!(loaded[loaded.len() - 2].name, "Baby");
+        assert_eq!(loaded[loaded.len() - 1].name, "Woman");
+        assert_eq!(
+            &loaded[..with_custom.len()],
+            with_custom.as_slice(),
+            "existing presets keep their order and values"
+        );
+        // The upgraded list was persisted: loading again changes nothing.
+        assert_eq!(load_presets(&dir), loaded);
+        let saved: Vec<Preset> =
+            serde_json::from_str(&fs::read_to_string(dir.join(PRESETS_FILE)).unwrap()).unwrap();
+        assert_eq!(saved, loaded);
+
+        // Localized Portuguese names already in the file are not duplicated.
+        let mut localized = legacy.clone();
+        localized.push(Preset {
+            name: "Bebê".to_string(),
+            ..Preset::default()
+        });
+        localized.push(Preset {
+            name: "Mulher".to_string(),
+            ..Preset::default()
+        });
+        save_presets(&dir, &localized).unwrap();
+        let loaded = load_presets(&dir);
+        assert_eq!(loaded.len(), localized.len());
+        assert_eq!(loaded[localized.len() - 2].name, "Bebê");
+        assert_eq!(loaded[localized.len() - 1].name, "Mulher");
+
+        // A file where the user deleted an original built-in is left alone.
+        let mut removed = legacy.clone();
+        removed.retain(|preset| preset.name != "Radio");
+        save_presets(&dir, &removed).unwrap();
+        let loaded = load_presets(&dir);
+        assert_eq!(loaded.len(), removed.len());
+        assert!(!loaded.iter().any(|preset| preset.name == "Baby"));
+
+        // A brand-new file starts with all eleven built-ins.
+        let fresh = temp_dir("merge-builtins-fresh");
+        let _ = fs::remove_dir_all(&fresh);
+        assert_eq!(load_presets(&fresh), Preset::builtin());
+        let _ = fs::remove_dir_all(&fresh);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

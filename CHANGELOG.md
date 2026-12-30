@@ -4,6 +4,12 @@ All notable changes of VoiceChanger. Detailed release notes for every version
 live in [`docs/releases/`](docs/releases/) (the same text published on GitHub
 Releases).
 
+## v0.8.0-beta.8 — 2026-12-30
+
+- **New built-in voice effects: Baby and Woman** (appended after Megaphone; hotkey slots Ctrl+Alt+1…8 unchanged). **Baby**: pitch +9 st, formants +9 st, low −2 dB, mid +1 dB, high +2.5 dB, gate −45 dB (a high, bright, cute voice above Chipmunk). **Woman**: pitch +6 st, formants +5 st, low −2 dB, mid +1.5 dB, high +2 dB, gate −50 dB (natural feminine shift between High and Chipmunk). Portuguese names: **Bebê** and **Mulher** (bidirectional in `Lang::preset_name`).
+- **Automatic migration**: `load_presets` appends Baby/Woman once to an existing `presets.json` that still has the original nine built-ins (even with custom presets added) and saves the upgraded list; no duplicate if `Bebê`/`Mulher` is already present; files where an original built-in was deleted are left untouched; `Restore defaults` gives all eleven.
+- Tests: 128 passing (+3 ignored network tests) — builtin list/order/values, legacy migration and i18n names covered. No new dependencies; README, `docs/TECHNICAL.md` and release notes updated.
+
 ## v0.8.0-beta.7 — 2026-12-29
 
 - **PROTECT (UNVOICED SOUNDS)** slider for voices with a FAISS `.index` (0–50 %, **50 % = off** default, RVC WebUI default 33 %): official RVC `protect` / VCClient `protect` — unvoiced frames (s/t/f consonants, breaths; raw RMVPE f0 = 0 Hz) keep `protect × index blend + (1 − protect) × original ContentVec features`, so consonants stay crisp instead of being pulled toward the training voice. Live via `ProtectHandle` (`RvcStreamControl.protect`), setting `rvc_protect`, `set_rvc_protect`, `convert_wav --protect`, `probe` 9th `--rvc` argument, diagnostics field `rvc_protect`.

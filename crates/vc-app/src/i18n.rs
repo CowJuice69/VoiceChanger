@@ -56,6 +56,8 @@ impl Lang {
                 "Robot" | "Robô" => "Robô".to_string(),
                 "Cave" => "Caverna".to_string(),
                 "Megaphone" => "Megafone".to_string(),
+                "Baby" | "Bebe" => "Bebê".to_string(),
+                "Woman" => "Mulher".to_string(),
                 other => other.to_string(),
             },
             Self::En => match name {
@@ -66,6 +68,8 @@ impl Lang {
                 "Robô" | "Robo" => "Robot".to_string(),
                 "Caverna" => "Cave".to_string(),
                 "Megafone" => "Megaphone".to_string(),
+                "Bebê" | "Bebe" => "Baby".to_string(),
+                "Mulher" => "Woman".to_string(),
                 other => other.to_string(),
             },
         }
@@ -105,6 +109,16 @@ mod tests {
         assert_eq!(Lang::Pt.preset_name("Agudo"), "Agudo");
         assert_eq!(Lang::Pt.preset_name("Rádio"), "Rádio");
         assert_eq!(Lang::Pt.preset_name("Caverna"), "Caverna");
+        // Newer built-ins: Baby / Woman in English, Bebê / Mulher in Portuguese.
+        assert_eq!(Lang::En.preset_name("Baby"), "Baby");
+        assert_eq!(Lang::En.preset_name("Woman"), "Woman");
+        assert_eq!(Lang::Pt.preset_name("Baby"), "Bebê");
+        assert_eq!(Lang::Pt.preset_name("Woman"), "Mulher");
+        assert_eq!(Lang::En.preset_name("Bebê"), "Baby");
+        assert_eq!(Lang::En.preset_name("Bebe"), "Baby");
+        assert_eq!(Lang::En.preset_name("Mulher"), "Woman");
+        assert_eq!(Lang::Pt.preset_name("Bebê"), "Bebê");
+        assert_eq!(Lang::Pt.preset_name("Mulher"), "Mulher");
         // User presets keep their own text in both languages.
         assert_eq!(Lang::En.preset_name("My preset"), "My preset");
         assert_eq!(Lang::Pt.preset_name("My preset"), "My preset");

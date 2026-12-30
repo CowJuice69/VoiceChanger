@@ -21,7 +21,7 @@
 
 **VoiceChanger** turns your microphone into another voice, in real time, on your own computer. Choose how you want to sound, choose where the sound goes, click one button. No sign-up, no subscription, nothing sent to the internet.
 
-- 🎭 **Voice effects** — Robot, Monster, Chipmunk, Cave, Radio, Megaphone… instant and with no noticeable delay. Run on any PC.
+- 🎭 **Voice effects** — Robot, Monster, Chipmunk, Cave, Radio, Megaphone, Baby, Woman… instant and with no noticeable delay. Run on any PC.
 - 🤖 **AI voice (RVC)** — a real neural voice model makes you sound like someone else. About **0.6 s** of delay in the default mode, **0.3 s** in "Minimum latency" mode; faster with a graphics card, works on CPU too.
 - 🎧 **Goes anywhere** — hear yourself on your headphones, or send the voice to a **virtual microphone** that Discord, OBS and games use as a normal mic.
 - 🎛️ **Made for calls and games** — the app lives in the **system tray** (closing the window keeps the voice running), **global hotkeys** switch it on/off and mute it, **Record WAV** saves the processed voice and **Test microphone** checks your mic level.
@@ -111,7 +111,7 @@ Built with **Rust** (egui/eframe UI, cpal audio, ONNX Runtime + DirectML for AI)
 
 ```powershell
 cargo run -p vc-app --release          # run the app
-cargo test -p vc-dsp -p vc-presets -p vc-audio -p vc-cable -p vc-neural -p vc-rvc -p vc-app   # 127 tests + 3 ignored network tests
+cargo test -p vc-dsp -p vc-presets -p vc-audio -p vc-cable -p vc-neural -p vc-rvc -p vc-app   # 128 tests + 3 ignored network tests
 cargo about generate --offline about.hbs -o THIRD_PARTY_LICENSES.md   # refresh crate license texts
 ```
 
