@@ -6,18 +6,19 @@
 //! Chain: noise gate -> independent formant warper -> delay-line pitch shifter
 //! -> 3-band EQ -> drive/robot -> reverb -> output gain.
 
-use std::f32::consts::TAU;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 mod effects;
 mod formant;
 mod noise_suppress;
+mod pitch;
 
 pub use effects::{Biquad, DriveRobot, Reverb, ToneEq};
 pub use formant::{
     FormantWarper, frame_size as formant_frame_size, latency_samples as formant_latency_samples,
 };
 pub use noise_suppress::{NOISE_SUPPRESS_RATE, NoiseSuppressor};
+pub use pitch::{F0Tracker, PITCH_SHIFTER_LATENCY_MS, PitchShifter};
 
 /// Window used by the delay-line pitch shifter, in milliseconds.
 pub const DEFAULT_PITCH_WINDOW_MS: f32 = 20.0;
@@ -28,9 +29,10 @@ pub struct DspParams {
     /// Pitch shift in semitones (-12..=12).
     pub pitch_semitones: f32,
     /// Final formant position in semitones relative to the natural voice
-    /// (-12..=12). Independent from pitch: the chain compensates for the
-    /// varispeed pitch shifter so `pitch = +4, formant = +2` sounds higher
-    /// without sounding like a chipmunk.
+    /// (-12..=12). Independent from pitch: the TD-PSOLA pitch shifter keeps
+    /// formants in place and this warper moves them separately, so
+    /// `pitch = +4, formant = +2` sounds higher without sounding like a
+    /// chipmunk.
     pub formant_semitones: f32,
     /// Noise gate threshold in dBFS (-80..=0).
     pub gate_threshold_db: f32,
@@ -310,86 +312,6 @@ impl NoiseGate {
     }
 }
 
-/// Delay-line pitch shifter: two cross-faded varispeed read taps over a
-/// circular buffer. `ratio > 1` shifts pitch up, `ratio < 1` shifts it down.
-///
-/// Formants follow the pitch (varispeed); the chain compensates for that with
-/// the formant warper when independent formants are requested. When active,
-/// the average added latency is about half the window. `ratio == 1` is a
-/// zero-latency passthrough.
-#[derive(Clone, Debug)]
-pub struct PitchShifter {
-    window_ms: f32,
-    window: f32,
-    buffer: Vec<f32>,
-    write_pos: usize,
-    phase: f32,
-}
-
-impl PitchShifter {
-    pub fn new(sample_rate: f32, window_ms: f32) -> Self {
-        let sr = sample_rate.max(1.0);
-        let window_ms = window_ms.clamp(5.0, 100.0);
-        let window = sr * window_ms / 1000.0;
-        let capacity = window.ceil() as usize + 4;
-        Self {
-            window_ms,
-            window,
-            buffer: vec![0.0; capacity],
-            write_pos: 0,
-            phase: 0.0,
-        }
-    }
-
-    pub fn reset(&mut self) {
-        self.buffer.fill(0.0);
-        self.write_pos = 0;
-        self.phase = 0.0;
-    }
-
-    pub fn window_ms(&self) -> f32 {
-        self.window_ms
-    }
-
-    /// Average delay added by the shifter while it is active.
-    pub fn average_latency_ms(&self) -> f32 {
-        self.window_ms * 0.5
-    }
-
-    pub fn process(&mut self, x: f32, ratio: f32) -> f32 {
-        let capacity = self.buffer.len();
-        self.buffer[self.write_pos] = x;
-
-        let ratio = ratio.clamp(0.5, 2.0);
-        let output = if (ratio - 1.0).abs() < 1e-4 {
-            self.phase = 0.0;
-            x
-        } else {
-            let step = (1.0 - ratio) / self.window;
-            self.phase = (self.phase + step).rem_euclid(1.0);
-            let p1 = self.phase;
-            let p2 = (self.phase + 0.5).rem_euclid(1.0);
-            let tap1 = self.read(self.write_pos, p1 * self.window);
-            let tap2 = self.read(self.write_pos, p2 * self.window);
-            // Raised-cosine cross-fade: the wrap points (gain 0) are hidden.
-            let g1 = 0.5 * (1.0 - (TAU * p1).cos());
-            tap1 * g1 + tap2 * (1.0 - g1)
-        };
-
-        self.write_pos = (self.write_pos + 1) % capacity;
-        output
-    }
-
-    fn read(&self, write_pos: usize, delay: f32) -> f32 {
-        let capacity = self.buffer.len() as f32;
-        let pos = (write_pos as f32 - delay).rem_euclid(capacity);
-        let i0 = pos.floor() as usize;
-        let frac = pos - i0 as f32;
-        let i1 = (i0 + 1) % self.buffer.len();
-        self.buffer[i0] * (1.0 - frac) + self.buffer[i1] * frac
-    }
-}
-
 /// Full processing chain:
 /// noise gate -> formant warper -> pitch shifter -> 3-band EQ -> drive/robot
 /// -> reverb -> output gain.
@@ -464,9 +386,12 @@ impl DspChain {
     pub fn process_after_gate(&mut self, block: &mut [f32], p: &DspParams) {
         let p = p.clamped();
         let ratio = ratio_from_semitones(p.pitch_semitones);
-        let formant_delta = p.formant_semitones - p.pitch_semitones;
-        let formant_active = formant_delta.abs() > 0.05;
-        let formant_ratio = ratio_from_semitones(formant_delta);
+        // The TD-PSOLA pitch shifter copies grains verbatim, so it moves pitch
+        // without moving the formants: `formant_semitones` is the final
+        // formant position relative to the natural voice (no compensation of
+        // the pitch shift is needed anymore).
+        let formant_active = p.formant_semitones.abs() > 0.05;
+        let formant_ratio = ratio_from_semitones(p.formant_semitones);
 
         self.eq.set(p.eq_low_db, p.eq_mid_db, p.eq_high_db);
         let gain = db_to_lin(p.gain_db);
@@ -510,9 +435,9 @@ pub fn estimate_dsp_latency_ms(sample_rate: f32, p: &DspParams) -> f32 {
     let sr = sample_rate.max(1.0);
     let mut ms = 0.0;
     if p.pitch_semitones.abs() > 0.05 {
-        ms += DEFAULT_PITCH_WINDOW_MS * 0.5;
+        ms += PITCH_SHIFTER_LATENCY_MS;
     }
-    if (p.formant_semitones - p.pitch_semitones).abs() > 0.05 {
+    if p.formant_semitones.abs() > 0.05 {
         ms += formant::latency_samples(sr) as f32 * 1000.0 / sr;
     }
     ms
@@ -521,6 +446,7 @@ pub fn estimate_dsp_latency_ms(sample_rate: f32, p: &DspParams) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::f32::consts::TAU;
 
     const SR: f32 = 48_000.0;
 
@@ -528,21 +454,6 @@ mod tests {
         (0..len)
             .map(|n| (TAU * freq * n as f32 / SR).sin())
             .collect()
-    }
-
-    fn estimate_frequency(samples: &[f32], sample_rate: f32) -> f32 {
-        let mut crossings = Vec::new();
-        let mut prev = 0.0_f32;
-        for (i, &s) in samples.iter().enumerate() {
-            if prev <= 0.0 && s > 0.0 {
-                crossings.push(i);
-            }
-            prev = s;
-        }
-        assert!(crossings.len() >= 3, "not enough zero crossings");
-        let periods = (crossings.len() - 1) as f32;
-        let span = (crossings[crossings.len() - 1] - crossings[0]) as f32;
-        sample_rate * periods / span
     }
 
     #[test]
@@ -643,30 +554,6 @@ mod tests {
             let y = shifter.process(x, 1.0);
             assert_eq!(y, x);
         }
-    }
-
-    #[test]
-    fn pitch_shifter_up_one_octave() {
-        let mut shifter = PitchShifter::new(SR, 20.0);
-        let input = sine(440.0, 48_000);
-        let output: Vec<f32> = input.iter().map(|&x| shifter.process(x, 2.0)).collect();
-        let measured = estimate_frequency(&output[9_600..38_400], SR);
-        assert!(
-            (measured - 880.0).abs() < 60.0,
-            "expected ~880 Hz, measured {measured} Hz"
-        );
-    }
-
-    #[test]
-    fn pitch_shifter_down_one_octave() {
-        let mut shifter = PitchShifter::new(SR, 20.0);
-        let input = sine(440.0, 96_000);
-        let output: Vec<f32> = input.iter().map(|&x| shifter.process(x, 0.5)).collect();
-        let measured = estimate_frequency(&output[19_200..86_400], SR);
-        assert!(
-            (measured - 220.0).abs() < 30.0,
-            "expected ~220 Hz, measured {measured} Hz"
-        );
     }
 
     #[test]
@@ -814,18 +701,33 @@ mod tests {
 
         let pitch_only = DspParams {
             pitch_semitones: 4.0,
-            formant_semitones: 4.0,
+            formant_semitones: 0.0,
             ..Default::default()
         };
-        assert!((estimate_dsp_latency_ms(SR, &pitch_only) - 10.0).abs() < 0.01);
+        assert!((estimate_dsp_latency_ms(SR, &pitch_only) - PITCH_SHIFTER_LATENCY_MS).abs() < 0.01);
+        assert!((PITCH_SHIFTER_LATENCY_MS - 15.0).abs() < 0.01);
 
+        // The PSOLA pitch shifter no longer moves formants, so formants are
+        // active whenever `formant_semitones` is non-zero (independent of
+        // pitch): total = 15 ms PSOLA + 21.3 ms formant STFT at 48 kHz.
         let independent_formant = DspParams {
             pitch_semitones: 4.0,
             formant_semitones: 2.0,
             ..Default::default()
         };
-        let expected = 10.0 + formant_latency_samples(SR) as f32 * 1000.0 / SR;
+        let expected = 15.0 + formant_latency_samples(SR) as f32 * 1000.0 / SR;
         assert!((estimate_dsp_latency_ms(SR, &independent_formant) - expected).abs() < 0.01);
+        let formant_only = DspParams {
+            pitch_semitones: 0.0,
+            formant_semitones: 2.0,
+            ..Default::default()
+        };
+        assert!(
+            (estimate_dsp_latency_ms(SR, &formant_only)
+                - formant_latency_samples(SR) as f32 * 1000.0 / SR)
+                .abs()
+                < 0.01
+        );
     }
 
     #[test]
