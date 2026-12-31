@@ -417,9 +417,10 @@ impl DspChain {
                 (p.pitch_semitones + auto).clamp(-12.0, 24.0)
             }
             None => {
-                if self.target_pitch.estimate_hz().is_some() {
-                    self.target_pitch.reset();
-                }
+                // No target (another preset, manual effects): drop the whole
+                // target state, including a half-built agreement, so coming
+                // back to a target preset starts a fresh estimate.
+                self.target_pitch.reset();
                 p.pitch_semitones
             }
         };
@@ -640,6 +641,63 @@ mod tests {
             at_target > at_source * 2.0 && at_target > 0.05,
             "expected energy at 300 Hz: target {at_target:.3}, source {at_source:.3}"
         );
+    }
+
+    #[test]
+    fn changing_target_preset_or_leaving_target_mode_starts_a_fresh_estimate() {
+        let speech: Vec<f32> = (0..48_000)
+            .map(|n| {
+                let t = n as f32 / SR;
+                let mut v = 0.0;
+                for h in 1..=6 {
+                    v += (0.7 / h as f32) * (TAU * 150.0 * h as f32 * t).sin();
+                }
+                v
+            })
+            .collect();
+        let woman = DspParams {
+            gate_threshold_db: -80.0,
+            target_f0: Some(205.0),
+            ..Default::default()
+        };
+        let baby = DspParams {
+            target_f0: Some(400.0),
+            ..woman
+        };
+        let natural = DspParams {
+            target_f0: None,
+            ..woman
+        };
+        let mut chain = DspChain::new(SR, 20.0);
+        let mut block = speech[..12_000].to_vec();
+        for chunk in block.chunks_mut(480) {
+            chain.process_block(chunk, &woman);
+        }
+        assert!(
+            chain.target_pitch.estimate_hz().is_some(),
+            "speaker estimate should be locked after 250 ms"
+        );
+        assert!(chain.target_pitch.shift_semitones() > 1.0);
+        // Switching Woman -> Baby resets the estimate: provisional zero shift
+        // and no locked estimate after the first block of the new preset.
+        let mut switched = vec![0.3_f32; 480];
+        chain.process_block(&mut switched, &baby);
+        assert_eq!(chain.target_pitch.estimate_hz(), None);
+        assert_eq!(chain.target_pitch.shift_semitones(), 0.0);
+        // Lock Baby, then go to a preset without target (Natural): state is
+        // cleared; returning to Woman must not resume the old estimate.
+        let mut block = speech[..12_000].to_vec();
+        for chunk in block.chunks_mut(480) {
+            chain.process_block(chunk, &baby);
+        }
+        assert!(chain.target_pitch.estimate_hz().is_some());
+        let mut natural_block = vec![0.2_f32; 480];
+        chain.process_block(&mut natural_block, &natural);
+        assert_eq!(chain.target_pitch.estimate_hz(), None);
+        let mut back = vec![0.2_f32; 480];
+        chain.process_block(&mut back, &woman);
+        assert_eq!(chain.target_pitch.estimate_hz(), None);
+        assert_eq!(chain.target_pitch.shift_semitones(), 0.0);
     }
 
     #[test]

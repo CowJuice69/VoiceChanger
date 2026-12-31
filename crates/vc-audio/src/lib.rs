@@ -313,10 +313,15 @@ impl AudioEngine {
         }
     }
 
-    /// Turns automatic pitch matching on/off live from the next chunk.
+    /// Turns automatic pitch matching on/off live from the next chunk. Any
+    /// change starts a fresh estimate and clears the UI readout immediately.
     pub fn set_rvc_auto_pitch(&self, enabled: bool) {
         if let Some(control) = &self.rvc_control {
+            let changed = vc_rvc::auto_pitch(&control.auto_pitch) != enabled;
             vc_rvc::set_auto_pitch(&control.auto_pitch, enabled);
+            if changed {
+                control.auto_pitch_status.clear();
+            }
         }
     }
 

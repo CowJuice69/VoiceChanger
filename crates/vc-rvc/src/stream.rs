@@ -428,6 +428,13 @@ impl AutoPitchStatus {
             .store(shift_semitones.to_bits(), Ordering::Relaxed);
     }
 
+    /// Forgets the published values (no detected pitch, zero shift). Called
+    /// whenever automatic pitch is turned off/on or restarted so the UI never
+    /// shows an estimate from the previous state.
+    pub fn clear(&self) {
+        self.publish(None, 0.0);
+    }
+
     /// Smoothed speaker f0 estimate in Hz, or `None` until voiced speech was
     /// heard (or while automatic pitch is off).
     pub fn detected_f0_hz(&self) -> Option<f32> {
@@ -515,9 +522,18 @@ pub fn spawn_rvc_stream(
     // not converted (no hiss, no GPU work); the first one is converted and its
     // output discarded only when no inference time is known yet.
     let mut recent_inference_ms: f32 = 0.0;
+    let mut auto_pitch_was_on = options.auto_pitch;
     let processor = move |frame: &mut [f32], _stats: &NeuralStats| -> Result<(), NeuralError> {
         let manual_transpose = f32::from_bits(worker_transpose.load(Ordering::Relaxed));
         let auto_on = worker_auto_pitch.load(Ordering::Relaxed);
+        // Toggling automatic pitch starts from a fresh estimate and forgets
+        // the published readout (no stale Hz/shift from the previous state).
+        sync_auto_pitch_toggle(
+            &mut auto_pitch_was_on,
+            auto_on,
+            &mut auto_pitch,
+            &worker_auto_status,
+        );
         // The manual slider stays an offset on top of the automatic shift.
         let transpose = if auto_on {
             (manual_transpose + auto_pitch.shift_semitones()).clamp(-24.0, 24.0)
@@ -746,6 +762,22 @@ pub fn noise_filter(handle: &NoiseFilterHandle) -> bool {
     handle.load(Ordering::Relaxed)
 }
 
+/// Resets the automatic-pitch state and readout when its on/off switch
+/// changes, so turning it off and on again (or any fresh start) needs a new
+/// speaker agreement instead of reusing an old estimate.
+fn sync_auto_pitch_toggle(
+    enabled_before: &mut bool,
+    enabled_now: bool,
+    auto: &mut AutoPitch,
+    status: &AutoPitchStatus,
+) {
+    if *enabled_before != enabled_now {
+        *enabled_before = enabled_now;
+        auto.reset();
+        status.clear();
+    }
+}
+
 /// Shared switch for automatic pitch matching (shift the speaker's median f0
 /// towards the voice's `target_f0`; the manual transpose stays an offset).
 pub type AutoPitchHandle = Arc<AtomicBool>;
@@ -802,6 +834,52 @@ mod tests {
         assert_eq!(status.shift_semitones(), 10.75);
         status.publish(None, 0.0);
         assert_eq!(status.detected_f0_hz(), None);
+    }
+
+    #[test]
+    fn toggling_auto_pitch_off_and_on_starts_fresh_and_clears_readout() {
+        let mut auto = AutoPitch::new(210.0);
+        let chunks = vec![110.0_f32; 64];
+        auto.update(&chunks, 0.01);
+        auto.update(&chunks, 0.01);
+        let warm = auto.estimate_hz().expect("two agreeing chunks lock");
+        let status = AutoPitchStatus::new();
+        status.publish(Some(warm), auto.shift_semitones());
+        assert!(status.detected_f0_hz().is_some());
+
+        // Turning automatic pitch off forgets the estimate, the applied shift
+        // and the UI readout.
+        let mut before = true;
+        sync_auto_pitch_toggle(&mut before, false, &mut auto, &status);
+        assert!(!before);
+        assert_eq!(auto.estimate_hz(), None);
+        assert_eq!(auto.shift_semitones(), 0.0);
+        assert_eq!(status.detected_f0_hz(), None);
+        assert_eq!(status.shift_semitones(), 0.0);
+
+        // Re-enabling does not reuse the old estimate: a fresh agreement is
+        // needed before any shift/readout comes back.
+        sync_auto_pitch_toggle(&mut before, true, &mut auto, &status);
+        assert!(before);
+        auto.update(&vec![150.0_f32; 64], 0.01);
+        assert_eq!(auto.estimate_hz(), None, "old estimate must not be reused");
+        assert_eq!(auto.shift_semitones(), 0.0);
+        // Staying enabled does not reset an in-progress fresh estimate.
+        auto.update(&vec![150.0_f32; 64], 0.01);
+        let fresh = auto.estimate_hz().expect("fresh estimate locks");
+        sync_auto_pitch_toggle(&mut before, true, &mut auto, &status);
+        assert_eq!(auto.estimate_hz(), Some(fresh));
+    }
+
+    #[test]
+    fn auto_pitch_status_clear_forgets_previous_readout() {
+        let status = AutoPitchStatus::new();
+        status.publish(Some(120.0), 9.5);
+        assert_eq!(status.detected_f0_hz(), Some(120.0));
+        assert_eq!(status.shift_semitones(), 9.5);
+        status.clear();
+        assert_eq!(status.detected_f0_hz(), None);
+        assert_eq!(status.shift_semitones(), 0.0);
     }
 
     #[test]
