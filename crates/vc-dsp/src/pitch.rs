@@ -25,7 +25,7 @@
 use std::f32::consts::PI;
 
 /// Fixed algorithmic latency of the tracked pitch shifter while active (ms).
-pub const PITCH_SHIFTER_LATENCY_MS: f32 = 15.0;
+pub const PITCH_SHIFTER_LATENCY_MS: f32 = 20.0;
 /// Lowest f0 tracked for pitch shifting (Hz); its period fits in the latency.
 pub const TRACK_MIN_F0_HZ: f32 = 70.0;
 /// Highest f0 tracked for pitch shifting (Hz).
@@ -229,30 +229,21 @@ impl TargetPitch {
     }
 }
 
-const MAX_GRAINS: usize = 16;
+const MAX_GRAINS: usize = 32;
 const RECENT_F0: usize = 21;
-/// Nominal Hann window half-width in input periods before the synthesis-period
-/// scaling in [`grain_half`] (see there; it is clamped to at most one input
-/// period, which also guarantees the analysis mark lies in the past).
-const GRAIN_HALF_PERIODS: f32 = 1.25;
 
-/// Hann window half-width for a grain of input period `period` and pitch
-/// `ratio`: it follows the synthesis period `period / ratio` when shifting up
-/// (short grains keep the output harmonics away from the window nulls and do
-/// not smear speech across many output periods), clamped to at most one input
-/// period (so the analysis mark is always available in the past and lower
-/// shifts keep the classic 2-period window).
-#[inline]
-fn grain_half(period: f32, ratio: f32) -> f32 {
-    (period * GRAIN_HALF_PERIODS / ratio).clamp(period * 0.30, period)
-}
-
+/// One windowed piece of input being replayed.
 #[derive(Clone, Copy, Debug, Default)]
 struct Grain {
+    /// Output position of the window centre.
     center: f64,
-    /// Half-width of the Hann window in samples (`GRAIN_HALF_PERIODS × period`).
+    /// Half-width of the Hann window in output samples.
     half: f32,
-    analysis: i64,
+    /// Input position replayed at the window centre.
+    analysis: f64,
+    /// Read speed: moves the formants inside the grain.
+    warp: f64,
+    gain: f32,
     active: bool,
 }
 
@@ -533,160 +524,103 @@ impl F0Tracker {
     }
 }
 
-/// LPC order used by the residual-driven PSOLA engine.
-const LPC_ORDER: usize = 22;
-/// LPC analysis window in samples at 48 kHz (20 ms).
-const LPC_WINDOW_MS: f32 = 20.0;
-/// LPC update interval in milliseconds (5 ms).
-const LPC_HOP_MS: f32 = 5.0;
-/// Pre-emphasis coefficient (inverse is applied after synthesis).
-const LPC_PREEMPH: f32 = 0.95;
+/// Input low band used for marks and voicing: length of the causal boxcar (ms).
+const SMOOTH_MS: f32 = 2.5;
+/// Window half-length and mean hop of the grains used for unvoiced sound (ms).
+const UNVOICED_HALF_MS: f32 = 6.0;
+const UNVOICED_HOP_MS: f32 = 5.0;
+/// Longest time a low-band sound without a tracker estimate keeps the last
+/// known pitch (s): covers onsets, creak and phrase ends.
+const VOICING_HOLD_S: f32 = 0.30;
+/// Share of the energy that must lie in the low band to count as voice.
+const LOW_BAND_SHARE: f32 = 0.12;
+/// Energy (mean square) below which nothing is treated as voice.
+const VOICING_MIN_ENERGY: f32 = 0.000_02;
+/// Range of the formant ratio (one octave each way).
+const MIN_FORMANT_RATIO: f32 = 0.5;
+const MAX_FORMANT_RATIO: f32 = 2.0;
 
-/// TD-PSOLA pitch shifter. `ratio > 1` raises the pitch, `ratio < 1` lowers
-/// it; formants are preserved inside the copied grains. With `lpc_residual`
-/// the grains are cut from the pre-emphasised LPC residual and the spectral
-/// envelope is re-applied by an all-pole synthesis filter after overlap-add
-/// (LPC residual PSOLA).
+/// Pitch and formant shifter (TD-PSOLA with resampled grains).
+///
+/// Every grain spans about one input period on each side of a pitch mark. It
+/// is replayed every `period / ratio` samples, which sets the pitch, and read
+/// at `formant_ratio` speed, which moves the whole spectral envelope and so
+/// the formants. Both are independent and share one fixed latency.
 #[derive(Clone, Debug)]
 pub struct PitchShifter {
     window_ms: f32,
     sample_rate: f32,
     latency: usize,
-    lpc_enabled: bool,
-    res_ring: Vec<f32>,
-    pre_ring: Vec<f32>,
-    /// Reflection coefficients (PARCOR) of the current / target envelope.
-    /// Lattice filtering is used instead of direct-form LPC so changing
-    /// coefficients cannot make the synthesis filter unstable.
-    lpc_k: [f32; LPC_ORDER],
-    lpc_k_target: [f32; LPC_ORDER],
-    /// Delayed reflection-coefficient history (one vector per sample of
-    /// latency) so synthesis at output time n uses the envelope that belongs
-    /// to the residual timeline n - latency.
-    lpc_hist: Vec<[f32; LPC_ORDER]>,
-    lpc_smooth: f32,
-    lpc_ana_b: [f32; LPC_ORDER],
-    lpc_syn_b: [f32; LPC_ORDER],
-    lpc_work: Vec<f32>,
-    lpc_window: Vec<f32>,
-    lpc_hop: usize,
-    lpc_counter: usize,
-    synth_ready: bool,
-    prev_x: f32,
-    deemph_prev: f32,
     ring: Vec<f32>,
-    /// Causal boxcar-smoothed copy of `ring` (2.5 ms) used for pitch-mark
-    /// peak picking: it removes formant ringing so each pitch period has one
-    /// positive maximum, keeping the analysis marks phase-consistent.
+    /// Causal boxcar-smoothed copy of `ring`: it removes formant ringing, so
+    /// each pitch period has one positive maximum.
     smooth_ring: Vec<f32>,
-    smooth_sum: f32,
+    smooth_sum: f64,
     smooth_h: usize,
     ring_mask: usize,
     written: u64,
     tracker: F0Tracker,
     grains: [Grain; MAX_GRAINS],
     next_center: f64,
-    scheduling: bool,
-    voiced_mix: f32,
-    mix_coeff: f32,
     active: bool,
-    /// Short voicing hangover: keeps PSOLA running over brief tracker
-    /// dropouts instead of crossfading to the unshifted dry voice (which
-    /// would beat against the shifted voice and sound rough).
+    voiced: bool,
     energy_env: f32,
+    low_env: f32,
     energy_coeff: f32,
     last_voiced_f0: f32,
-    hang_samples: usize,
-    hang_max: usize,
+    hold_samples: usize,
+    hold_max: usize,
+    rng: u32,
 }
 
 impl PitchShifter {
     pub fn new(sample_rate: f32, window_ms: f32) -> Self {
-        Self::new_with_lpc(sample_rate, window_ms, false)
-    }
-
-    /// Creates a pitch shifter using either the plain time-domain PSOLA
-    /// grains (`lpc_residual = false`) or LPC-residual PSOLA (`true`).
-    pub fn new_with_lpc(sample_rate: f32, window_ms: f32, lpc_residual: bool) -> Self {
         let sr = sample_rate.max(8_000.0);
-        let window_ms = window_ms.clamp(5.0, 100.0);
         let latency = ((sr * PITCH_SHIFTER_LATENCY_MS / 1000.0).round() as usize).max(16);
-        // Longest grain reaches latency + 2 periods (~44 ms at 48 kHz) plus
-        // the peak search window; 80 ms of history is plenty.
-        let span = (sr * 0.080).ceil() as usize + latency;
+        // Oldest sample a grain can read: latency, one search period and one
+        // warped half window. 100 ms of history is plenty.
+        let span = (sr * 0.100).ceil() as usize + latency;
         let cap = span.next_power_of_two();
-        let mix_coeff = 1.0 - (-1.0 / (sr * 0.006)).exp();
-        let smooth_h = ((sr * 0.0025).round() as usize).max(1);
-        let lpc_n = ((sr * LPC_WINDOW_MS / 1000.0).round() as usize).max(64);
-        let lpc_window: Vec<f32> = (0..lpc_n)
-            .map(|i| 0.54 - 0.46 * (2.0 * PI * i as f32 / (lpc_n - 1) as f32).cos())
-            .collect();
         Self {
-            window_ms,
+            window_ms: window_ms.clamp(5.0, 100.0),
             sample_rate: sr,
             latency,
-            lpc_enabled: lpc_residual,
-            res_ring: vec![0.0; cap],
-            pre_ring: vec![0.0; cap],
-            lpc_k: [0.0; LPC_ORDER],
-            lpc_k_target: [0.0; LPC_ORDER],
-            lpc_hist: vec![[0.0; LPC_ORDER]; latency],
-            lpc_smooth: 1.0 - (-1.0 / (sr * 0.002)).exp(),
-            lpc_ana_b: [0.0; LPC_ORDER],
-            lpc_syn_b: [0.0; LPC_ORDER],
-            lpc_work: vec![0.0; lpc_n],
-            lpc_window,
-            lpc_hop: ((sr * LPC_HOP_MS / 1000.0).round() as usize).max(1),
-            lpc_counter: 0,
-            synth_ready: false,
-            prev_x: 0.0,
-            deemph_prev: 0.0,
             ring: vec![0.0; cap],
             smooth_ring: vec![0.0; cap],
             smooth_sum: 0.0,
-            smooth_h,
+            smooth_h: ((sr * SMOOTH_MS / 1000.0).round() as usize).max(1),
             ring_mask: cap - 1,
             written: 0,
             tracker: F0Tracker::new(sr),
             grains: [Grain::default(); MAX_GRAINS],
             next_center: 0.0,
-            scheduling: false,
-            voiced_mix: 0.0,
-            mix_coeff,
             active: false,
+            voiced: false,
             energy_env: 0.0,
+            low_env: 0.0,
             energy_coeff: 1.0 - (-1.0 / (sr * 0.010)).exp(),
             last_voiced_f0: 0.0,
-            hang_samples: 0,
-            hang_max: (sr * 0.045) as usize,
+            hold_samples: 0,
+            hold_max: (sr * VOICING_HOLD_S) as usize,
+            rng: 0x2545_F491,
         }
     }
 
     pub fn reset(&mut self) {
         self.ring.fill(0.0);
-        self.res_ring.fill(0.0);
-        self.pre_ring.fill(0.0);
-        self.lpc_k = [0.0; LPC_ORDER];
-        self.lpc_k_target = [0.0; LPC_ORDER];
-        self.lpc_hist.fill([0.0; LPC_ORDER]);
-        self.lpc_ana_b = [0.0; LPC_ORDER];
-        self.lpc_syn_b = [0.0; LPC_ORDER];
-        self.lpc_counter = 0;
-        self.synth_ready = false;
-        self.prev_x = 0.0;
-        self.deemph_prev = 0.0;
         self.smooth_ring.fill(0.0);
         self.smooth_sum = 0.0;
         self.written = 0;
         self.tracker.reset();
         self.grains = [Grain::default(); MAX_GRAINS];
         self.next_center = 0.0;
-        self.scheduling = false;
-        self.voiced_mix = 0.0;
         self.active = false;
+        self.voiced = false;
         self.energy_env = 0.0;
+        self.low_env = 0.0;
         self.last_voiced_f0 = 0.0;
-        self.hang_samples = 0;
+        self.hold_samples = 0;
+        self.rng = 0x2545_F491;
     }
 
     pub fn window_ms(&self) -> f32 {
@@ -713,314 +647,228 @@ impl PitchShifter {
         self.tracker.median_f0_hz()
     }
 
-    /// Current PSOLA mix (1 = shifted grains, 0 = delayed dry/unvoiced).
-    /// Exposed for diagnostics and regression tests of voicing coverage.
-    pub fn voiced_mix(&self) -> f32 {
-        self.voiced_mix
-    }
-
     /// True while the pitch shifter currently treats the input as voiced.
     pub fn is_voiced(&self) -> bool {
-        self.voiced_mix > 0.5
+        self.voiced
     }
 
-    /// Input sample at position `index` (u64, past only).
+    /// Input sample at `index`; `0.0` outside the recorded past.
     #[inline]
     fn read_at(&self, index: i64) -> f32 {
         if index < 0 || index as u64 >= self.written {
             return 0.0;
         }
-        let slot = (index as usize) & self.ring_mask;
-        self.ring[slot]
+        self.ring[(index as usize) & self.ring_mask]
     }
 
-    /// (Re)estimates the LPC all-pole envelope of the last 20 ms (Levinson-
-    /// Durbin, order 22, pre-emphasised, with a white-noise floor and
-    /// bandwidth expansion for stability). Called every 5 ms.
-    fn update_lpc(&mut self, n: i64) {
-        let nwin = self.lpc_work.len();
-        let mask = self.ring_mask;
-        let mut r = [0.0_f32; LPC_ORDER + 1];
-        for (i, slot) in self.lpc_work.iter_mut().enumerate() {
-            let idx = n - (nwin - 1 - i) as i64;
-            let xi = if idx >= 0 {
-                self.ring[(idx as usize) & mask]
-            } else {
-                0.0
-            };
-            let xp = if idx >= 1 {
-                self.ring[((idx - 1) as usize) & mask]
-            } else {
-                0.0
-            };
-            *slot = (xi - LPC_PREEMPH * xp) * self.lpc_window[i];
+    /// Input at a fractional position (cubic Hermite interpolation).
+    #[inline]
+    fn read_frac(&self, position: f64) -> f32 {
+        let base = position.floor();
+        let t = (position - base) as f32;
+        let i = base as i64;
+        let y1 = self.read_at(i);
+        if t < 1e-4 {
+            return y1;
         }
-        for (lag, value) in r.iter_mut().enumerate() {
-            let mut sum = 0.0_f32;
-            for i in lag..nwin {
-                sum += self.lpc_work[i] * self.lpc_work[i - lag];
-            }
-            *value = sum;
-        }
-        if r[0] <= 1e-12 {
-            return;
-        }
-        r[0] *= 1.0005;
-        let mut a = [0.0_f32; LPC_ORDER + 1];
-        a[0] = 1.0;
-        let mut error = r[0];
-        for m in 1..=LPC_ORDER {
-            let mut acc = r[m];
-            for j in 1..m {
-                acc -= a[j] * r[m - j];
-            }
-            let k = (acc / error).clamp(-0.95, 0.95);
-            self.lpc_k_target[m - 1] = k * 0.99;
-            let old = a;
-            a[m] = k;
-            for j in 1..m {
-                a[j] = old[j] - k * old[m - j];
-            }
-            error *= 1.0 - k * k;
-            if error <= 1e-12 {
-                for slot in &mut self.lpc_k_target[m..] {
-                    *slot = 0.0;
-                }
-                break;
-            }
-        }
+        let y0 = self.read_at(i - 1);
+        let y2 = self.read_at(i + 1);
+        let y3 = self.read_at(i + 2);
+        let c1 = 0.5 * (y2 - y0);
+        let c2 = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3;
+        let c3 = 0.5 * (y3 - y0) + 1.5 * (y1 - y2);
+        ((c3 * t + c2) * t + c1) * t + y1
     }
 
-    /// Processes one sample. `ratio == 1` is an exact zero-latency
+    #[inline]
+    fn smooth_at(&self, index: i64) -> f32 {
+        if index < 0 || index as u64 >= self.written {
+            return f32::NEG_INFINITY;
+        }
+        self.smooth_ring[(index as usize) & self.ring_mask]
+    }
+
+    /// Pitch mark for a grain: the low-band peak in the period that ends at
+    /// `target`, moved to the true local maximum when it lies on the edge of
+    /// that range (an edge sample would misalign the grain and sound rough).
+    fn find_mark(&self, target: f64, period: f64, latest: i64) -> f64 {
+        let hi = target.floor() as i64;
+        let lo = ((target - period).ceil() as i64).max(0);
+        let mut best = hi.max(0);
+        let mut best_value = f32::NEG_INFINITY;
+        for index in lo..=hi {
+            let value = self.smooth_at(index);
+            if value > best_value {
+                best_value = value;
+                best = index;
+            }
+        }
+        let reach = (period * 0.5) as i64;
+        let limit = (best + reach).min(latest);
+        while best < limit && self.smooth_at(best + 1) > self.smooth_at(best) {
+            best += 1;
+        }
+        let limit = (best - reach).max(1);
+        while best > limit && self.smooth_at(best - 1) > self.smooth_at(best) {
+            best -= 1;
+        }
+        // Undo the delay of the causal boxcar.
+        best as f64 - (self.smooth_h as f64 - 1.0) * 0.5
+    }
+
+    /// Pitch shift only (formants stay in place).
+    pub fn process(&mut self, x: f32, ratio: f32) -> f32 {
+        self.process_shaped(x, ratio, 1.0)
+    }
+
+    /// Processes one sample. With both ratios at 1 it is an exact zero-latency
     /// passthrough (the tracker still follows the voice so target-f0 control
     /// keeps working).
-    pub fn process(&mut self, x: f32, ratio: f32) -> f32 {
+    pub fn process_shaped(&mut self, x: f32, ratio: f32, formant_ratio: f32) -> f32 {
+        let x = if x.is_finite() { x } else { 0.0 };
         let n = self.written as i64;
         let slot = (self.written as usize) & self.ring_mask;
+        self.smooth_sum += f64::from(x);
+        if n >= self.smooth_h as i64 {
+            let old = (n - self.smooth_h as i64) as usize & self.ring_mask;
+            self.smooth_sum -= f64::from(self.ring[old]);
+        }
         self.ring[slot] = x;
-        // Update the causal boxcar-smoothed signal aligned with `ring`.
-        self.smooth_sum += x;
-        let h = self.smooth_h;
-        if n >= h as i64 {
-            let old_index = (n - h as i64) as usize & self.ring_mask;
-            self.smooth_sum -= self.ring[old_index];
-        }
-        self.smooth_ring[slot] = self.smooth_sum / h as f32;
-        let mut delayed_lpc = [0.0_f32; LPC_ORDER];
-        if self.lpc_enabled {
-            // Smoothly interpolate reflection coefficients (a convex
-            // combination stays inside the unit circle, so the lattice is
-            // always stable even during rapid formant movement).
-            let a = self.lpc_smooth;
-            for k in 0..LPC_ORDER {
-                self.lpc_k[k] += (self.lpc_k_target[k] - self.lpc_k[k]) * a;
-            }
-            // Save today's envelope and fetch the one from `latency` samples
-            // ago (same delay as the residual used for synthesis).
-            let lpc_slot = (n as usize) % self.lpc_hist.len().max(1);
-            if n >= self.latency as i64 {
-                delayed_lpc = self.lpc_hist[lpc_slot];
-            } else {
-                delayed_lpc = self.lpc_k;
-            }
-            self.lpc_hist[lpc_slot] = self.lpc_k;
-            // Causal pre-emphasis + inverse lattice filter (LPC residual).
-            let pre = x - LPC_PREEMPH * self.prev_x;
-            self.prev_x = x;
-            self.pre_ring[slot] = pre;
-            let mut f = pre;
-            for m in 0..LPC_ORDER {
-                let b_prev = self.lpc_ana_b[m];
-                let f_old = f;
-                let b_new = self.lpc_k[m] * f_old + b_prev;
-                f = f_old + self.lpc_k[m] * b_prev;
-                if m + 1 < LPC_ORDER {
-                    self.lpc_ana_b[m + 1] = b_new;
-                }
-            }
-            self.lpc_ana_b[0] = pre;
-            let residual = if f.is_finite() { f } else { 0.0 };
-            self.res_ring[slot] = residual;
-            if self.lpc_counter == 0 {
-                self.update_lpc(n);
-            }
-            self.lpc_counter = (self.lpc_counter + 1) % self.lpc_hop;
-        }
+        let low = (self.smooth_sum / self.smooth_h as f64) as f32;
+        self.smooth_ring[slot] = low;
         self.written += 1;
         self.tracker.process(x);
+        self.energy_env += (x * x - self.energy_env) * self.energy_coeff;
+        self.low_env += (low * low - self.low_env) * self.energy_coeff;
 
-        if !ratio.is_finite() || (ratio - 1.0).abs() < 1e-4 {
+        let ratio = if ratio.is_finite() { ratio } else { 1.0 };
+        let warp = if formant_ratio.is_finite() {
+            formant_ratio.clamp(MIN_FORMANT_RATIO, MAX_FORMANT_RATIO)
+        } else {
+            1.0
+        };
+        let f0 = self.voicing();
+        if (ratio - 1.0).abs() < 1e-4 && (warp - 1.0).abs() < 1e-3 {
             if self.active {
                 self.grains = [Grain::default(); MAX_GRAINS];
-                self.scheduling = false;
-                self.voiced_mix = 0.0;
                 self.active = false;
             }
-            self.synth_ready = false;
             return x;
         }
         let ratio = ratio.clamp(MIN_RATIO, MAX_RATIO);
         if !self.active {
             self.active = true;
-            self.scheduling = false;
-            self.voiced_mix = 0.0;
+            self.next_center = n as f64;
         }
+        self.schedule(n, f0, ratio, warp);
 
-        let sr = self.sample_rate;
-        let latency = self.latency as i64;
-        self.energy_env += (x * x - self.energy_env) * self.energy_coeff;
-        let dry = self.read_at(n - latency);
-        let dry_grain = if self.lpc_enabled && n - latency >= 0 {
-            self.res_ring[((n - latency) as usize) & self.ring_mask]
-        } else {
-            dry
-        };
-        let mut f0 = self.tracker.f0_hz();
-        if let Some(hz) = f0 {
-            self.last_voiced_f0 = hz;
-            self.hang_samples = 0;
-        } else if self.last_voiced_f0 > 0.0
-            && self.hang_samples < self.hang_max
-            && self.energy_env > 0.00015
-        {
-            self.hang_samples += 1;
-            f0 = Some(self.last_voiced_f0);
-        }
-        let voiced =
-            matches!(f0, Some(hz) if (TRACK_MIN_F0_HZ * 0.9..=TRACK_MAX_F0_HZ * 1.1).contains(&hz));
-        let period = f0.map(|hz| {
-            (sr / hz).clamp(
-                sr / (TRACK_MAX_F0_HZ * 1.1),
-                (latency as f32 * 0.94).max(16.0),
-            )
-        });
-
-        let half = grain_half(period.unwrap_or(0.0), ratio);
-        if !voiced {
-            self.scheduling = false;
-        } else if !self.scheduling {
-            // (Re)start the synthesis mark grid at the current output time;
-            // the first full grain starts now and is centred one half-window
-            // later.
-            self.next_center = n as f64 + half as f64;
-            self.scheduling = true;
-        }
-
-        if self.scheduling {
-            let p = period.unwrap_or(0.0);
-            let half = grain_half(p, ratio);
-            // Schedule every grain whose window start (center - half) is due.
-            let mut guard = 0;
-            while self.next_center - half as f64 <= n as f64 && guard < MAX_GRAINS {
-                guard += 1;
-                let center = self.next_center;
-                let ti = p.max(2.0);
-                let target = center - latency as f64;
-                // Search the one period ending at the target time (strictly in
-                // the past, so no lookahead is needed): it contains exactly one
-                // dominant positive pitch peak. Pitch marks are positive peaks
-                // (one per period): using the absolute value could pick
-                // alternating positive/negative peaks and flip grain polarity,
-                // causing cancellation/roughness.
-                let lo = (target - ti as f64).floor() as i64;
-                let hi = (target.floor() as i64).min(n);
-                let mut best_i = hi.max(0);
-                let mut best_v = f32::NEG_INFINITY;
-                let mut idx = lo.max(0);
-                while idx <= hi {
-                    let v = self.smooth_ring[(idx as usize) & self.ring_mask];
-                    if v > best_v {
-                        best_v = v;
-                        best_i = idx;
-                    }
-                    idx += 1;
-                }
-                if let Some(slot) = self.grains.iter_mut().find(|g| !g.active) {
-                    *slot = Grain {
-                        center,
-                        half,
-                        analysis: best_i,
-                        active: true,
-                    };
-                }
-                let step = ti / ratio;
-                self.next_center += step as f64;
-            }
-        }
-
-        // Mix target: grains for voiced frames, delayed dry for unvoiced.
-        let mix_target = if voiced { 1.0_f32 } else { 0.0_f32 };
-        self.voiced_mix += (mix_target - self.voiced_mix) * self.mix_coeff;
         let mut sum_w = 0.0_f32;
         let mut sum_y = 0.0_f32;
-        let nf = n as f64;
-        let ring = if self.lpc_enabled {
-            &self.res_ring
-        } else {
-            &self.ring
-        };
-        let ring_mask = self.ring_mask;
-        let written = self.written;
-        let read_ring = |index: i64| -> f32 {
-            if index < 0 || index as u64 >= written {
-                return 0.0;
-            }
-            ring[(index as usize) & ring_mask]
-        };
-        for grain in self.grains.iter_mut() {
+        for index in 0..MAX_GRAINS {
+            let grain = self.grains[index];
             if !grain.active {
                 continue;
             }
-            let offset = nf - grain.center;
-            let h = grain.half;
-            if offset.abs() > h as f64 {
-                grain.active = false;
+            let offset = n as f64 - grain.center;
+            let half = f64::from(grain.half);
+            if offset > half {
+                self.grains[index].active = false;
                 continue;
             }
-            // Hann window over [-half, +half].
-            let u = (offset as f32) / h;
-            let w = 0.5 * (1.0 + (PI * u).cos());
-            let read = grain.analysis + (offset as i64);
-            let sample = read_ring(read);
+            if offset < -half {
+                continue;
+            }
+            let w = 0.5 * (1.0 + (PI * (offset / half) as f32).cos());
             sum_w += w;
-            sum_y += sample * w;
+            sum_y += w * grain.gain * self.read_frac(grain.analysis + offset * grain.warp);
         }
-        let psola = if sum_w > 1e-3 {
-            sum_y / sum_w
-        } else {
-            dry_grain
-        };
-        if self.lpc_enabled {
-            // Re-apply the LPC envelope after overlap-add, then de-emphasise.
-            let res_in = self.voiced_mix * psola + (1.0 - self.voiced_mix) * dry_grain;
-            if !self.synth_ready {
-                self.lpc_syn_b.fill(0.0);
-                self.lpc_syn_b[0] = dry;
-                self.deemph_prev = dry;
-                self.synth_ready = true;
-            }
-            // Inverse lattice: residual -> pre-emphasised speech, using the
-            // envelope of the residual's own timeline (delayed by latency).
-            let mut f = res_in;
-            for m in (0..LPC_ORDER).rev() {
-                let b_prev = self.lpc_syn_b[m];
-                let f_prev = f - delayed_lpc[m] * b_prev;
-                if m + 1 < LPC_ORDER {
-                    self.lpc_syn_b[m + 1] = delayed_lpc[m] * f_prev + b_prev;
-                }
-                f = f_prev;
-            }
-            self.lpc_syn_b[0] = f;
-            let ypre = f;
-            let y = ypre + LPC_PREEMPH * self.deemph_prev;
-            self.deemph_prev = y;
-            return if y.is_finite() { y } else { 0.0 };
-        }
-        let out = self.voiced_mix * psola + (1.0 - self.voiced_mix) * dry;
+        let out = if sum_w > 1e-4 { sum_y / sum_w } else { 0.0 };
         if out.is_finite() { out } else { 0.0 }
     }
-}
 
+    /// Current pitch when the input is voice. The tracker needs about 40 ms of
+    /// regular periods; at onsets, in creaky parts and at phrase ends the last
+    /// known pitch is kept while the sound is dominated by the low band, so
+    /// the speaker's own low pitch does not leak through. Fricatives have
+    /// almost no low band and are released at once.
+    fn voicing(&mut self) -> Option<f32> {
+        let f0 = if let Some(hz) = self.tracker.f0_hz() {
+            self.last_voiced_f0 = hz;
+            self.hold_samples = 0;
+            Some(hz)
+        } else if self.last_voiced_f0 > 0.0
+            && self.energy_env > VOICING_MIN_ENERGY
+            && self.low_env > LOW_BAND_SHARE * self.energy_env
+        {
+            if self.hold_samples < self.hold_max {
+                self.hold_samples += 1;
+                Some(self.last_voiced_f0)
+            } else {
+                None
+            }
+        } else {
+            self.hold_samples = 0;
+            None
+        };
+        self.voiced = f0.is_some();
+        f0
+    }
+
+    /// Starts every grain whose window begins at sample `n`.
+    fn schedule(&mut self, n: i64, f0: Option<f32>, ratio: f32, warp: f32) {
+        let latency = self.latency as f64;
+        for _ in 0..4 {
+            let (half, hop, gain, period) = match f0 {
+                Some(hz) => {
+                    let period = (self.sample_rate / hz).clamp(16.0, self.latency as f32);
+                    let half = (period / warp).min(self.latency as f32 * 0.95);
+                    // Keeps the loudness: more pulses per second add energy,
+                    // shorter ones remove it.
+                    let gain = (ratio / warp).sqrt().clamp(0.5, 2.0);
+                    (half, period / ratio, gain, f64::from(period))
+                }
+                None => {
+                    self.rng ^= self.rng << 13;
+                    self.rng ^= self.rng >> 17;
+                    self.rng ^= self.rng << 5;
+                    let jitter = 0.8 + 0.4 * (self.rng as f32 / u32::MAX as f32);
+                    let ms = self.sample_rate / 1000.0;
+                    (UNVOICED_HALF_MS * ms, UNVOICED_HOP_MS * ms * jitter, 1.0, 0.0)
+                }
+            };
+            let mut center = self.next_center;
+            let late = n as f64 - (center - f64::from(half));
+            if late < 0.0 {
+                break;
+            }
+            // A clearly late grain (change from unvoiced to voiced) starts
+            // now, never in the middle of its window.
+            if late > f64::from(half) * 0.06 {
+                center = n as f64 + f64::from(half);
+            }
+            let target = center - latency;
+            let analysis = if f0.is_some() {
+                // Newest mark whose warped grain never reads the future.
+                let reach = f64::from(half) * f64::from((warp - 1.0).max(0.0));
+                let latest = ((center - reach).floor() as i64 - 3).min(n);
+                self.find_mark(target, period, latest)
+            } else {
+                target
+            };
+            if let Some(slot) = self.grains.iter_mut().find(|grain| !grain.active) {
+                *slot = Grain {
+                    center,
+                    half,
+                    analysis,
+                    warp: f64::from(warp),
+                    gain,
+                    active: true,
+                };
+            }
+            self.next_center = center + f64::from(hop);
+        }
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

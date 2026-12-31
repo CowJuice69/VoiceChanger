@@ -14,14 +14,10 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 
 mod effects;
-mod formant;
 mod noise_suppress;
 mod pitch;
 
 pub use effects::{Biquad, DriveRobot, Reverb, ToneEq};
-pub use formant::{
-    FormantWarper, frame_size as formant_frame_size, latency_samples as formant_latency_samples,
-};
 pub use noise_suppress::{NOISE_SUPPRESS_RATE, NoiseSuppressor};
 pub use pitch::{
     F0Tracker, PITCH_SHIFTER_LATENCY_MS, PitchShifter, TargetPitch, sanitize_target_f0,
@@ -343,11 +339,7 @@ impl NoiseGate {
 pub struct DspChain {
     sample_rate: f32,
     gate: NoiseGate,
-    formant: FormantWarper,
     pitch: PitchShifter,
-    /// LPC-residual PSOLA engine (same pitch tracker/marks, grains cut from
-    /// the LPC residual and the envelope re-applied by an all-pole filter).
-    pitch_lpc: PitchShifter,
     eq: ToneEq,
     drive: DriveRobot,
     reverb: Reverb,
@@ -361,9 +353,7 @@ impl DspChain {
         Self {
             sample_rate: sr,
             gate: NoiseGate::new(sr),
-            formant: FormantWarper::new(sr),
             pitch: PitchShifter::new(sr, pitch_window_ms),
-            pitch_lpc: PitchShifter::new_with_lpc(sr, pitch_window_ms, true),
             eq: ToneEq::new(sr),
             drive: DriveRobot::new(),
             reverb: Reverb::new(sr),
@@ -377,9 +367,7 @@ impl DspChain {
 
     pub fn reset(&mut self) {
         self.gate.reset();
-        self.formant.reset();
         self.pitch.reset();
-        self.pitch_lpc.reset();
         self.eq.reset();
         self.drive.reset();
         self.reverb.reset();
@@ -418,19 +406,7 @@ impl DspChain {
     /// fallback path (when the neural stage stops converting) so the fallback
     /// keeps the full effects voice instead of leaking a raw/gated microphone.
     pub fn process_after_gate(&mut self, block: &mut [f32], p: &DspParams) {
-        self.process_after_gate_engine(block, p, 0);
-    }
-
-    /// Processes one block with an explicit pitch engine: `0` = TD-PSOLA,
-    /// `1` = LPC-residual PSOLA. Used by the offline engine comparison.
-    pub fn process_block_engine(&mut self, block: &mut [f32], p: &DspParams, engine: u8) {
-        self.process_gate(block, p);
-        self.process_after_gate_engine(block, p, engine);
-    }
-
-    pub fn process_after_gate_engine(&mut self, block: &mut [f32], p: &DspParams, engine: u8) {
         let p = p.clamped();
-        let use_lpc = engine == 1;
         // Target-f0 presets (Woman, Baby, custom) adapt the pitch shift to the
         // speaker's tracked median f0; the manual Pitch slider is an offset.
         // The first estimate is locked only after a short agreement and then
@@ -439,11 +415,7 @@ impl DspChain {
         let effective_pitch = match p.target_f0 {
             Some(target_hz) => {
                 let elapsed_s = block.len() as f32 / self.sample_rate;
-                let median = if use_lpc {
-                    self.pitch_lpc.median_f0_hz()
-                } else {
-                    self.pitch.median_f0_hz()
-                };
+                let median = self.pitch.median_f0_hz();
                 let auto = self.target_pitch.update(median, elapsed_s, target_hz);
                 (p.pitch_semitones + auto).clamp(-12.0, 24.0)
             }
@@ -456,17 +428,9 @@ impl DspChain {
             }
         };
         let p = &p;
-        let pitch_engine: &mut PitchShifter = if use_lpc {
-            &mut self.pitch_lpc
-        } else {
-            &mut self.pitch
-        };
         let ratio = ratio_from_semitones(effective_pitch);
-        // The TD-PSOLA pitch shifter copies grains verbatim, so it moves pitch
-        // without moving the formants: `formant_semitones` is the final
-        // formant position relative to the natural voice (no compensation of
-        // the pitch shift is needed anymore).
-        let formant_active = p.formant_semitones.abs() > 0.05;
+        // `formant_semitones` is the formant position relative to the natural
+        // voice, independent of the pitch shift.
         let formant_ratio = ratio_from_semitones(p.formant_semitones);
 
         self.eq.set(p.eq_low_db, p.eq_mid_db, p.eq_high_db);
@@ -474,13 +438,7 @@ impl DspChain {
         let sr = self.sample_rate;
 
         for sample in block.iter_mut() {
-            let formed = if formant_active {
-                self.formant.process(*sample, formant_ratio)
-            } else {
-                self.formant.reset();
-                *sample
-            };
-            let pitched = pitch_engine.process(formed, ratio);
+            let pitched = self.pitch.process_shaped(*sample, ratio, formant_ratio);
             let toned = self.eq.process(pitched);
             let driven = self.drive.process(toned, p.drive_db, p.robot_mix, sr);
             let reverbed = self.reverb.process(driven, p.reverb_mix);
@@ -491,9 +449,7 @@ impl DspChain {
     /// Drops the state of every effect after the gate (formant, pitch, EQ,
     /// drive/robot, reverb) while keeping the gate envelope untouched.
     pub fn reset_effects(&mut self) {
-        self.formant.reset();
         self.pitch.reset();
-        self.pitch_lpc.reset();
         self.eq.reset();
         self.drive.reset();
         self.reverb.reset();
@@ -511,14 +467,11 @@ fn ratio_from_semitones(semitones: f32) -> f32 {
 pub fn estimate_dsp_latency_ms(sample_rate: f32, p: &DspParams) -> f32 {
     let p = p.clamped();
     let sr = sample_rate.max(1.0);
-    let mut ms = 0.0;
-    if p.pitch_semitones.abs() > 0.05 || p.target_f0.is_some() {
-        ms += PITCH_SHIFTER_LATENCY_MS;
+    // Pitch and formants are moved by the same grains: one shared latency.
+    if p.pitch_semitones.abs() > 0.05 || p.formant_semitones.abs() > 0.05 || p.target_f0.is_some() {
+        return PitchShifter::new(sr, DEFAULT_PITCH_WINDOW_MS).average_latency_ms();
     }
-    if p.formant_semitones.abs() > 0.05 {
-        ms += formant::latency_samples(sr) as f32 * 1000.0 / sr;
-    }
-    ms
+    0.0
 }
 
 #[cfg(test)]
@@ -897,29 +850,17 @@ mod tests {
             ..Default::default()
         };
         assert!((estimate_dsp_latency_ms(SR, &pitch_only) - PITCH_SHIFTER_LATENCY_MS).abs() < 0.01);
-        assert!((PITCH_SHIFTER_LATENCY_MS - 15.0).abs() < 0.01);
-
-        // The PSOLA pitch shifter no longer moves formants, so formants are
-        // active whenever `formant_semitones` is non-zero (independent of
-        // pitch): total = 15 ms PSOLA + 21.3 ms formant STFT at 48 kHz.
-        let independent_formant = DspParams {
-            pitch_semitones: 4.0,
-            formant_semitones: 2.0,
-            ..Default::default()
-        };
-        let expected = 15.0 + formant_latency_samples(SR) as f32 * 1000.0 / SR;
-        assert!((estimate_dsp_latency_ms(SR, &independent_formant) - expected).abs() < 0.01);
-        let formant_only = DspParams {
-            pitch_semitones: 0.0,
-            formant_semitones: 2.0,
-            ..Default::default()
-        };
-        assert!(
-            (estimate_dsp_latency_ms(SR, &formant_only)
-                - formant_latency_samples(SR) as f32 * 1000.0 / SR)
-                .abs()
-                < 0.01
-        );
+        // Formants are moved by the same grains, so they add no latency.
+        for (pitch, formant) in [(4.0, 2.0), (0.0, 2.0)] {
+            let params = DspParams {
+                pitch_semitones: pitch,
+                formant_semitones: formant,
+                ..Default::default()
+            };
+            assert!(
+                (estimate_dsp_latency_ms(SR, &params) - PITCH_SHIFTER_LATENCY_MS).abs() < 0.01
+            );
+        }
     }
 
     #[test]
