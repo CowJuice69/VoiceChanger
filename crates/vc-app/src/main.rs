@@ -169,6 +169,61 @@ fn lin_to_db(linear: f32) -> f32 {
     20.0 * linear.max(1e-6).log10()
 }
 
+/// Readout shown next to the **Automatic pitch** checkbox.
+fn auto_pitch_readout(
+    lang: Lang,
+    auto_on: bool,
+    status: Option<(Option<f32>, f32)>,
+    target_f0: f32,
+) -> String {
+    match (auto_on, status) {
+        (true, Some((Some(f0), shift))) => format!("{f0:.0} Hz → {target_f0:.0} Hz ({shift:+.1} st)"),
+        (true, _) => {
+            if lang.is_pt() {
+                format!("alvo {target_f0:.0} Hz (à espera de fala)")
+            } else {
+                format!("target {target_f0:.0} Hz (waiting for speech)")
+            }
+        }
+        (false, _) => lang
+            .t(
+                "OFF — tick Automatic pitch to enable",
+                "DESLIGADO — marque Tom automático para ativar",
+            )
+            .to_string(),
+    }
+}
+
+/// Explicit notice shown under the checkbox whenever automatic pitch is off,
+/// so a user (including one migrating from a manual Pitch value) sees that
+/// the slider below is only a fixed offset and how to switch automatic pitch
+/// back on.
+fn auto_pitch_off_notice(lang: Lang, target_f0: f32) -> String {
+    if lang.is_pt() {
+        format!(
+            "Tom automático DESLIGADO: só o desvio manual de Tom é aplicado. Marque «Tom automático» para ajustar a sua voz ao tom alvo deste modelo ({target_f0:.0} Hz); o slider de Tom fica como desvio."
+        )
+    } else {
+        format!(
+            "Automatic pitch is OFF: only the manual Pitch offset is applied. Tick \"Automatic pitch\" to match your voice to this voice's target pitch ({target_f0:.0} Hz); the Pitch slider then stays as an offset."
+        )
+    }
+}
+
+/// Notice for settings saved by an older version where the Pitch slider had
+/// already been moved (automatic pitch starts off for them).
+fn legacy_auto_pitch_off_notice(lang: Lang, transpose: f32) -> String {
+    if lang.is_pt() {
+        format!(
+            "O Tom automático começou DESLIGADO porque estas definições já tinham um Tom manual ({transpose:+.1} st). Marque «Tom automático» para aproximar a sua voz do tom alvo da voz; o slider de Tom passa a ser um desvio."
+        )
+    } else {
+        format!(
+            "Automatic pitch started OFF because this settings file already had a manual Pitch value ({transpose:+.1} st). Tick \"Automatic pitch\" to match your voice to the voice's target pitch; the Pitch slider then stays as an offset."
+        )
+    }
+}
+
 /// Label shown for a processing-block size (milliseconds).
 fn block_label(lang: Lang, ms: u32) -> String {
     match ms {
@@ -730,6 +785,11 @@ impl VoiceChangerApp {
         let rvc_auto_pitch = settings
             .rvc_auto_pitch
             .unwrap_or(rvc_transpose.abs() < 0.05);
+        // Settings saved before automatic pitch existed with a manual Pitch
+        // value start with automatic pitch OFF. Keep that behaviour, but say
+        // so clearly and explain how to turn it on.
+        let legacy_manual_pitch_without_auto =
+            settings.rvc_auto_pitch.is_none() && rvc_transpose.abs() >= 0.05;
         let rvc_chunk_ms = settings
             .rvc_chunk_ms
             .map(|ms| ms.clamp(vc_rvc::MIN_CHUNK_MS, vc_rvc::MAX_CHUNK_MS));
@@ -766,6 +826,9 @@ impl VoiceChangerApp {
                     models_root.join(vc_rvc::RVC_DIR).display()
                 )
             });
+        }
+        if legacy_manual_pitch_without_auto && rvc_notice.is_none() {
+            rvc_notice = Some(legacy_auto_pitch_off_notice(lang, rvc_transpose));
         }
 
         let voice_tab = if rvc_selected.is_some() {
@@ -3255,21 +3318,19 @@ impl VoiceChangerApp {
                 ));
             },
             |ui, _width| {
-                let text = match (auto_pitch_shown, auto_status) {
-                    (true, Some((Some(f0), shift))) => {
-                        format!("{f0:.0} Hz → {target_f0:.0} Hz ({shift:+.1} st)")
-                    }
-                    (true, _) => lf!(l, "target {target_f0:.0} Hz", "alvo {target_f0:.0} Hz"),
-                    (false, _) => lf!(
-                        l,
-                        "off · target {target_f0:.0} Hz",
-                        "desligado · alvo {target_f0:.0} Hz"
-                    ),
-                };
+                let text = auto_pitch_readout(l, auto_pitch_shown, auto_status, target_f0);
                 ui_kit::hint_text(ui, &text);
             },
             |_ui| {},
         );
+        if !auto_pitch_shown {
+            ui.add_space(2.0);
+            ui.label(
+                egui::RichText::new(auto_pitch_off_notice(l, target_f0))
+                    .font(ui_kit::semibold(11.5))
+                    .color(egui::Color32::from_rgb(240, 190, 96)),
+            );
+        }
         if auto_pitch != self.rvc_auto_pitch {
             self.rvc_auto_pitch = auto_pitch;
             self.mark_dirty();
@@ -5770,6 +5831,45 @@ mod tests {
                 ConverterFileKind::Unsupported,
                 "{name}"
             );
+        }
+    }
+
+    #[test]
+    fn automatic_pitch_off_is_stated_clearly_with_how_to_enable_it_in_both_languages() {
+        // Readout next to the checkbox.
+        for (lang, off_word, enable) in [
+            (Lang::En, "OFF", "tick Automatic pitch"),
+            (Lang::Pt, "DESLIGADO", "marque Tom automático"),
+        ] {
+            let readout = auto_pitch_readout(lang, false, Some((Some(110.0), 11.2)), 210.0);
+            assert!(readout.contains(off_word), "{readout}");
+            assert!(readout.contains(enable), "{readout}");
+            // Old Hz/shift readout must not leak while automatic pitch is off.
+            assert!(!readout.contains("110 Hz"), "{readout}");
+            assert!(!readout.contains("+11.2"), "{readout}");
+            // Enabled but no estimate yet: says it is waiting, shows target.
+            let waiting = auto_pitch_readout(lang, true, None, 210.0);
+            assert!(waiting.contains("210 Hz"));
+            assert!(!waiting.contains("Hz →"), "{waiting}");
+            let active = auto_pitch_readout(lang, true, Some((Some(110.0), 11.2)), 210.0);
+            assert!(active.contains("110 Hz → 210 Hz"), "{active}");
+            // Prominent notice under the checkbox.
+            let notice = auto_pitch_off_notice(lang, 210.0);
+            assert!(notice.contains("210 Hz"), "{notice}");
+            assert!(
+                notice.to_lowercase().contains("automatic pitch")
+                    || notice.contains("Tom automático"),
+                "{notice}"
+            );
+            // Legacy manual-slider migration notice.
+            let legacy = legacy_auto_pitch_off_notice(lang, 4.0);
+            assert!(legacy.contains("4.0 st"), "{legacy}");
+            assert!(
+                legacy.to_lowercase().contains("automatic pitch")
+                    || legacy.contains("Tom automático"),
+                "{legacy}"
+            );
+            assert!(legacy.contains("OFF") || legacy.contains("DESLIGADO"), "{legacy}");
         }
     }
 }
