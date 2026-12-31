@@ -32,6 +32,60 @@ def fail(message: str):
     sys.exit(1)
 
 
+# RVC WebUI stores "40k"/"48k"; real Applio checkpoints store 40000/48000
+# (as an int or a string).
+SAMPLE_RATE_TAGS = {
+    "40k": 40000,
+    "48k": 48000,
+    "40000": 40000,
+    "48000": 48000,
+}
+SUPPORTED_SAMPLE_RATES = (40000, 48000)
+
+
+def parse_sample_rate(value) -> int:
+    """Return 40000 or 48000 for a checkpoint sample-rate value, or raise ValueError.
+
+    Accepts "40k", "48k", 40000, 48000 and "40000"/"48000" (tags are
+    case-insensitive and surrounding whitespace is ignored). Booleans, other
+    rates and other types are rejected with a clear message.
+    """
+    if isinstance(value, bool):
+        raise ValueError(
+            "unsupported sample rate %r (expected 40k, 48k, 40000 or 48000)" % (value,)
+        )
+    if isinstance(value, int):
+        if value in SUPPORTED_SAMPLE_RATES:
+            return value
+        raise ValueError(
+            "unsupported sample rate %d Hz — VoiceChanger supports RVC v2 40 kHz and 48 kHz models"
+            % value
+        )
+    if isinstance(value, str):
+        tag = value.strip().lower()
+        if tag in SAMPLE_RATE_TAGS:
+            return SAMPLE_RATE_TAGS[tag]
+        raise ValueError(
+            "unsupported sample rate tag '%s' (expected 40k, 48k, 40000 or 48000)" % value
+        )
+    raise ValueError(
+        "unsupported sample rate %r (expected 40k, 48k, 40000 or 48000)" % (value,)
+    )
+
+
+def resolve_sample_rate(config_value, sr_value=None) -> int:
+    """Parse the config sample rate and, when present, check it against 'sr'."""
+    rate = parse_sample_rate(config_value)
+    if sr_value is not None:
+        sr_rate = parse_sample_rate(sr_value)
+        if sr_rate != rate:
+            raise ValueError(
+                "checkpoint sample rate mismatch ('sr'=%s but config says %d Hz)"
+                % (sr_value, rate)
+            )
+    return rate
+
+
 def main():
     parser = argparse.ArgumentParser(description="RVC v2 .pth -> ONNX generator")
     parser.add_argument("--input", required=True, help="RVC v2 .pth checkpoint")
@@ -92,39 +146,20 @@ def main():
             "RVC v2 models with f0"
         )
 
-    rates = {"40k": 40000, "48k": 48000}
     try:
         config = list(ckpt["config"])
         weight = ckpt["weight"]
         config[-3] = int(weight["emb_g.weight"].shape[0])
-        raw_rate = config[-1]
-        if isinstance(raw_rate, str):
-            if raw_rate not in rates:
-                fail("unsupported sample rate tag '%s' (only 40k and 48k)" % raw_rate)
-            rate = rates[raw_rate]
-            config[-1] = rate
-        else:
-            rate = int(raw_rate)
-        tag = ckpt.get("sr")
-        if tag is not None:
-            tag = str(tag).lower()
-            if tag not in rates:
-                fail("unsupported sample rate tag '%s' (only 40k and 48k)" % tag)
-            if rates[tag] != rate:
-                fail(
-                    "checkpoint sample rate mismatch ('sr'=%s but config says %d Hz)"
-                    % (tag, rate)
-                )
-    except SystemExit:
-        raise
+        config_rate = config[-1]
+        sr_tag = ckpt.get("sr")
     except Exception as exc:
         fail("unexpected checkpoint layout (config/weight): %s" % exc)
 
-    if rate not in (40000, 48000):
-        fail(
-            "unsupported sample rate %d Hz — VoiceChanger supports RVC v2 40 kHz and 48 kHz models"
-            % rate
-        )
+    try:
+        rate = resolve_sample_rate(config_rate, sr_tag)
+    except ValueError as exc:
+        fail(str(exc))
+    config[-1] = rate
     speakers = int(weight["emb_g.weight"].shape[0])
     hop = rate // 100
     print(
