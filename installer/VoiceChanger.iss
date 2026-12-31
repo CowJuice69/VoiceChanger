@@ -4,7 +4,7 @@
 ; (requires Inno Setup 6: winget install --id JRSoftware.InnoSetup -e)
 
 #define MyAppName "VoiceChanger"
-#define MyAppVersion "0.8.0-beta.10"
+#define MyAppVersion "0.8.0-beta.11"
 #define MyAppPublisher "VoiceChanger contributors"
 #define MyAppExeName "voicechanger.exe"
 
