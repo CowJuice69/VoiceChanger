@@ -707,7 +707,7 @@ mod tests {
             ..woman
         };
         let mut chain = DspChain::new(SR, 20.0);
-        let mut block = speech[..12_000].to_vec();
+        let mut block = speech[..24_000].to_vec();
         for chunk in block.chunks_mut(480) {
             chain.process_block(chunk, &woman);
         }
@@ -724,7 +724,7 @@ mod tests {
         assert_eq!(chain.target_pitch.shift_semitones(), 0.0);
         // Lock Baby, then go to a preset without target (Natural): state is
         // cleared; returning to Woman must not resume the old estimate.
-        let mut block = speech[..12_000].to_vec();
+        let mut block = speech[..24_000].to_vec();
         for chunk in block.chunks_mut(480) {
             chain.process_block(chunk, &baby);
         }

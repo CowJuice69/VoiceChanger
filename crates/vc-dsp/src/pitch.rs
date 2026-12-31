@@ -33,7 +33,7 @@ pub const TRACK_MAX_F0_HZ: f32 = 500.0;
 /// YIN cumulative-mean-normalized difference threshold for voicing. 0.25 is
 /// tolerant enough for slightly breathy/noisy voices (a stricter 0.16 leaves
 /// too many voiced frames of low, whispery male speech unvoiced).
-const YIN_THRESHOLD: f32 = 0.25;
+const YIN_THRESHOLD: f32 = 0.32;
 /// Lowest ratio supported (~-9.4 semitones). An exact one-octave downshift
 /// (ratio 0.5) is mathematically degenerate for overlap-add: every grain is
 /// placed a whole number of input periods later, so the windowed copies sum
@@ -54,10 +54,13 @@ pub const TARGET_F0_MAX_HZ: f32 = 600.0;
 pub const TARGET_MIN_SHIFT_ST: f32 = -12.0;
 /// Largest automatic shift towards a target f0 (semitones; ratio 4).
 pub const TARGET_MAX_SHIFT_ST: f32 = 24.0;
+/// Slow time constant for following the speaker's median f0 after the first
+/// locked agreement (seconds). Long enough not to wobble with intonation.
+pub const TARGET_ADAPT_TAU_S: f32 = 3.0;
 /// Maximum glide of the automatic shift per second (semitones/s).
 pub const TARGET_MAX_SHIFT_SLEW_ST_PER_S: f32 = 1.5;
 /// Minimum continuous agreement before the first estimate is locked (s).
-pub const TARGET_FIRST_AGREEMENT_S: f32 = 0.12;
+pub const TARGET_FIRST_AGREEMENT_S: f32 = 0.30;
 /// Minimum consistent updates before the first estimate is locked.
 pub const TARGET_FIRST_AGREEMENT_UPDATES: u32 = 3;
 /// Two medians within this many octaves count as agreeing (~±2.7 st).
@@ -162,8 +165,15 @@ impl TargetPitch {
                         (sample - pending).abs() <= TARGET_AGREEMENT_OCTAVES
                     });
                     if agrees {
-                        self.pending_s += dt;
                         self.pending_updates = self.pending_updates.saturating_add(1);
+                        // Running mean of the agreeing medians (starting from
+                        // the first sample, weighted by elapsed time).
+                        let n = self.pending_updates as f32;
+                        if let Some(p) = self.pending_log2 {
+                            self.pending_log2 =
+                                Some(p + (sample - p) * (dt / (self.pending_s + dt)).max(1.0 / n));
+                        }
+                        self.pending_s += dt;
                     } else {
                         self.pending_log2 = Some(sample);
                         self.pending_s = dt;
@@ -182,10 +192,14 @@ impl TargetPitch {
                 }
                 Some(est) => {
                     if (sample - est).abs() <= TARGET_OUTLIER_OCTAVES {
-                        // First estimate is frozen: small drift of the median
-                        // f0 must not modulate the applied shift (no wobble).
+                        // Follow the speaker's median very slowly (tau = 3 s,
+                        // bounded per block) so onset bias converges without
+                        // wobbling with intonation.
                         self.relatch_log2 = None;
                         self.relatch_s = 0.0;
+                        let alpha = 1.0 - (-dt / TARGET_ADAPT_TAU_S).exp();
+                        let step = (alpha * (sample - est)).clamp(-0.02, 0.02);
+                        self.estimate_log2 = Some(est + step);
                     } else {
                         let consistent = self.relatch_log2.is_some_and(|candidate| {
                             (sample - candidate).abs() <= TARGET_AGREEMENT_OCTAVES
@@ -216,7 +230,7 @@ impl TargetPitch {
 }
 
 const MAX_GRAINS: usize = 16;
-const RECENT_F0: usize = 5;
+const RECENT_F0: usize = 21;
 /// Nominal Hann window half-width in input periods before the synthesis-period
 /// scaling in [`grain_half`] (see there; it is clamped to at most one input
 /// period, which also guarantees the analysis mark lies in the past).
@@ -576,6 +590,14 @@ pub struct PitchShifter {
     voiced_mix: f32,
     mix_coeff: f32,
     active: bool,
+    /// Short voicing hangover: keeps PSOLA running over brief tracker
+    /// dropouts instead of crossfading to the unshifted dry voice (which
+    /// would beat against the shifted voice and sound rough).
+    energy_env: f32,
+    energy_coeff: f32,
+    last_voiced_f0: f32,
+    hang_samples: usize,
+    hang_max: usize,
 }
 
 impl PitchShifter {
@@ -632,6 +654,11 @@ impl PitchShifter {
             voiced_mix: 0.0,
             mix_coeff,
             active: false,
+            energy_env: 0.0,
+            energy_coeff: 1.0 - (-1.0 / (sr * 0.010)).exp(),
+            last_voiced_f0: 0.0,
+            hang_samples: 0,
+            hang_max: (sr * 0.045) as usize,
         }
     }
 
@@ -657,6 +684,9 @@ impl PitchShifter {
         self.scheduling = false;
         self.voiced_mix = 0.0;
         self.active = false;
+        self.energy_env = 0.0;
+        self.last_voiced_f0 = 0.0;
+        self.hang_samples = 0;
     }
 
     pub fn window_ms(&self) -> f32 {
@@ -827,13 +857,24 @@ impl PitchShifter {
 
         let sr = self.sample_rate;
         let latency = self.latency as i64;
+        self.energy_env += (x * x - self.energy_env) * self.energy_coeff;
         let dry = self.read_at(n - latency);
         let dry_grain = if self.lpc_enabled && n - latency >= 0 {
             self.res_ring[((n - latency) as usize) & self.ring_mask]
         } else {
             dry
         };
-        let f0 = self.tracker.f0_hz();
+        let mut f0 = self.tracker.f0_hz();
+        if let Some(hz) = f0 {
+            self.last_voiced_f0 = hz;
+            self.hang_samples = 0;
+        } else if self.last_voiced_f0 > 0.0
+            && self.hang_samples < self.hang_max
+            && self.energy_env > 0.00015
+        {
+            self.hang_samples += 1;
+            f0 = Some(self.last_voiced_f0);
+        }
         let voiced =
             matches!(f0, Some(hz) if (TRACK_MIN_F0_HZ * 0.9..=TRACK_MAX_F0_HZ * 1.1).contains(&hz));
         let period = f0.map(|hz| {
@@ -1130,8 +1171,11 @@ mod tests {
     /// Feeds three consistent 50 ms blocks (passes the first agreement).
     fn lock_target(target: &mut TargetPitch, f0: f32, target_hz: f32) -> f32 {
         let mut shift = 0.0;
-        for _ in 0..TARGET_FIRST_AGREEMENT_UPDATES {
+        for _ in 0..40 {
             shift = target.update(Some(f0), 0.05, target_hz);
+            if target.estimate_hz().is_some() {
+                break;
+            }
         }
         shift
     }
@@ -1147,15 +1191,21 @@ mod tests {
         assert!(target.estimate_hz().is_none());
         // Third agreeing median locks 110 Hz and applies the matching shift.
         let expected = 12.0_f32 * (205.0_f32 / 110.0).log2();
-        let first = target.update(Some(110.0), 0.05, 205.0);
+        let mut first = 0.0;
+        for _ in 0..10 {
+            first = target.update(Some(110.0), 0.05, 205.0);
+            if target.estimate_hz().is_some() {
+                break;
+            }
+        }
         assert!((first - expected).abs() < 0.05, "{first} vs {expected}");
         assert!((first - 10.76).abs() < 0.1);
         // No estimate or invalid estimate: zero shift.
         let mut empty = TargetPitch::new();
         assert_eq!(empty.update(None, 0.01, 205.0), 0.0);
         assert_eq!(empty.update(Some(10.0), 0.01, 205.0), 0.0);
-        // The locked estimate is frozen: ordinary drift of the measured
-        // median must not wobble the pitch of the preset.
+        // The locked estimate follows a slightly higher median slowly without
+        // jumping; onset bias can converge instead of staying wrong for ever.
         let mut prev = first;
         for _ in 0..100 {
             let shift = target.update(Some(120.0), 0.01, 205.0);
@@ -1163,12 +1213,10 @@ mod tests {
             assert!(step <= TARGET_MAX_SHIFT_SLEW_ST_PER_S * 0.01 + 1e-4);
             prev = shift;
         }
-        assert!(
-            (prev - first).abs() < 1e-4,
-            "shift wobbled: {first} -> {prev}"
-        );
+        assert!(prev < first, "a higher speaker needs less upward shift");
+        assert!(prev > first - 1.6, "adaptation must stay slow");
         let est = target.estimate_hz().unwrap();
-        assert!((est - 110.0).abs() < 1.0, "estimate wobbled: {est}");
+        assert!(est > 110.0 && est < 120.0, "estimate {est}");
         // Changing the target (preset switch) starts a completely fresh
         // estimate: unshifted provisionally, then agreement required again.
         assert_eq!(target.update(Some(120.0), 0.05, 400.0), 0.0);
@@ -1176,7 +1224,13 @@ mod tests {
         assert_eq!(target.shift_semitones(), 0.0);
         assert_eq!(target.update(Some(120.0), 0.05, 400.0), 0.0);
         assert_eq!(target.estimate_hz(), None);
-        let switched = target.update(Some(120.0), 0.05, 400.0);
+        let mut switched = 0.0;
+        for _ in 0..10 {
+            switched = target.update(Some(120.0), 0.05, 400.0);
+            if target.estimate_hz().is_some() {
+                break;
+            }
+        }
         let est_after = target.estimate_hz().unwrap();
         let desired = 12.0_f32 * (400.0_f32 / est_after).log2();
         assert!((switched - desired).abs() < 0.05, "{switched} vs {desired}");
@@ -1192,7 +1246,13 @@ mod tests {
         assert_eq!(low.estimate_hz(), None);
         assert_eq!(low.update(Some(110.0), 0.05, 205.0), 0.0);
         assert_eq!(low.estimate_hz(), None);
-        let locked = low.update(Some(110.0), 0.05, 205.0);
+        let mut locked = 0.0;
+        for _ in 0..10 {
+            locked = low.update(Some(110.0), 0.05, 205.0);
+            if low.estimate_hz().is_some() {
+                break;
+            }
+        }
         assert!((low.estimate_hz().unwrap() - 110.0).abs() < 1.0);
         assert!((locked - 10.76).abs() < 0.15, "locked at {locked}");
         // First median one octave too high.
@@ -1202,7 +1262,13 @@ mod tests {
         assert_eq!(high.estimate_hz(), None);
         assert_eq!(high.update(Some(110.0), 0.05, 205.0), 0.0);
         assert_eq!(high.estimate_hz(), None);
-        let locked = high.update(Some(110.0), 0.05, 205.0);
+        let mut locked = 0.0;
+        for _ in 0..10 {
+            locked = high.update(Some(110.0), 0.05, 205.0);
+            if high.estimate_hz().is_some() {
+                break;
+            }
+        }
         assert!((high.estimate_hz().unwrap() - 110.0).abs() < 1.0);
         assert!(locked > 10.0, "locked at {locked}");
     }
@@ -1266,7 +1332,12 @@ mod tests {
         target.update(Some(150.0), 0.05, 205.0);
         target.update(Some(150.0), 0.05, 205.0);
         assert_eq!(target.estimate_hz(), None);
-        target.update(Some(150.0), 0.05, 205.0);
+        for _ in 0..10 {
+            target.update(Some(150.0), 0.05, 205.0);
+            if target.estimate_hz().is_some() {
+                break;
+            }
+        }
         assert!((target.estimate_hz().unwrap() - 150.0).abs() < 1.0);
     }
 
