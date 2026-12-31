@@ -2122,6 +2122,16 @@ impl VoiceChangerApp {
                 ),
             );
         });
+        ui.add_space(4.0);
+        ui.label(
+            egui::RichText::new(lt!(
+                l,
+                "Only convert models from sources you trust: a malicious .pth, .pt or .ckpt file can run code on this PC during conversion.",
+                "Converta apenas modelos de fontes confiáveis: um arquivo .pth, .pt ou .ckpt malicioso pode executar código neste PC durante a conversão."
+            ))
+            .font(ui_kit::regular(12.5))
+            .color(egui::Color32::from_rgb(240, 190, 96)),
+        );
 
         if let Some(file) = self.conv.file.clone() {
             ui.add_space(10.0);

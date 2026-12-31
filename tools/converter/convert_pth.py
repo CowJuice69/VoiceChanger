@@ -19,6 +19,7 @@ come from RVC-Project/Retrieval-based-Voice-Conversion-WebUI (branch
 import argparse
 import json
 import os
+import pickle
 import sys
 import time
 
@@ -63,8 +64,16 @@ def main():
         fail("RVC exporter modules could not be loaded: %s" % exc)
 
     print("Loading checkpoint...", flush=True)
+    # A checkpoint is a pickle: with weights_only=False a malicious file runs
+    # arbitrary code. RVC / Applio voices only hold tensors and plain values,
+    # which the restricted unpickler accepts. Never fall back to False here.
     try:
-        ckpt = torch.load(args.input, map_location="cpu", weights_only=False)
+        ckpt = torch.load(args.input, map_location="cpu", weights_only=True)
+    except pickle.UnpicklingError:
+        fail(
+            "this file was refused for safety: it is damaged or contains Python "
+            "objects other than model weights, which could run code on this PC"
+        )
     except Exception as exc:
         fail("could not read the checkpoint (is it an RVC .pth model?): %s" % exc)
 
