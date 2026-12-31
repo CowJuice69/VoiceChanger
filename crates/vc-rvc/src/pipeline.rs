@@ -15,6 +15,26 @@ use vc_ort::{Backend, OrtInput, OrtSession};
 const CONTENT_DIM: usize = 768;
 const RMVPE_BINS: usize = 360;
 const LATENT_CHANNELS: usize = 192;
+/// Standard deviation of the generator latent noise `rnd`.
+///
+/// The PyTorch RVC posterior sampler (`SynthesizerTrnMsNSFsidM.forward` in
+/// `infer_pack/models.py`) draws `rnd * 0.66666`, while the ONNX exporter
+/// model (`infer_pack/models_onnx.py`, also vendored here) multiplies `rnd`
+/// straight by `exp(logs_p)`. ONNX graphs exported from `models_onnx.py`
+/// (including both installed voices) therefore have no 0.66666 factor inside
+/// and the pipeline has to supply it. `generator_has_rnd_scale` is the guard
+/// used by the docs/tests to make sure an already-scaled graph is not scaled
+/// twice.
+pub const RND_STD_SCALE: f32 = 0.66666;
+
+/// Fills `out` with the generator latent noise: standard normal samples
+/// scaled to the PyTorch posterior standard deviation [`RND_STD_SCALE`].
+pub fn fill_rnd_noise(rng: &mut NoiseRng, out: &mut [f32]) {
+    rng.fill_normal(out);
+    for sample in out.iter_mut() {
+        *sample *= RND_STD_SCALE;
+    }
+}
 
 /// Per-stage timings of one [`RvcPipeline::convert_profiled`] call, in ms.
 #[derive(Clone, Copy, Debug, Default)]
@@ -82,9 +102,8 @@ impl RvcManifest {
     /// Reads and validates `rvc.json` from a model folder.
     pub fn load(dir: &Path) -> Result<Self, RvcError> {
         let path = dir.join(RVC_MANIFEST_FILE);
-        let text = std::fs::read_to_string(&path).map_err(|err| {
-            RvcError::new(format!("could not read {}: {err}", path.display()))
-        })?;
+        let text = std::fs::read_to_string(&path)
+            .map_err(|err| RvcError::new(format!("could not read {}: {err}", path.display())))?;
         let text = text.trim_start_matches('\u{feff}');
         let manifest: Self = serde_json::from_str(text)
             .map_err(|err| RvcError::new(format!("invalid rvc.json: {err}")))?;
@@ -459,9 +478,7 @@ impl RvcPipeline {
         // ContentVec -> retrieval blend -> unvoiced protection -> nearest ×2
         // interpolation). The pre-blend features are kept only when protection
         // is active (`protect < 0.5`, official RVC offline `protect`).
-        let original_embed = (self.protect < 0.5
-            && self.index.is_some()
-            && self.index_rate > 0.0)
+        let original_embed = (self.protect < 0.5 && self.index.is_some() && self.index_rate > 0.0)
             .then(|| embed.data.clone());
         if let Some(index) = &self.index
             && self.index_rate > 0.0
@@ -546,7 +563,7 @@ impl RvcPipeline {
         }
         // 3) Generator: phone, phone_lengths, pitch, pitchf, ds, rnd -> audio.
         let mut rnd = vec![0.0_f32; LATENT_CHANNELS * t_frames];
-        self.rng.fill_normal(&mut rnd);
+        fill_rnd_noise(&mut self.rng, &mut rnd);
         times.pitch_prep_ms = prep_start.elapsed().as_secs_f32() * 1000.0;
         let generator_start = Instant::now();
         let audio = self
@@ -626,15 +643,24 @@ mod tests {
         manifest.validate().unwrap();
 
         manifest.license.clear();
-        assert!(manifest.validate().is_err(), "validation must fail without a license");
+        assert!(
+            manifest.validate().is_err(),
+            "validation must fail without a license"
+        );
         manifest.license = "MIT".into();
 
         manifest.consent.clear();
-        assert!(manifest.validate().is_err(), "validation must fail without consent");
+        assert!(
+            manifest.validate().is_err(),
+            "validation must fail without consent"
+        );
         manifest.consent = "own voice".into();
 
         manifest.hop_length = 333;
-        assert!(manifest.validate().is_err(), "hop length must be sample_rate/100");
+        assert!(
+            manifest.validate().is_err(),
+            "hop length must be sample_rate/100"
+        );
         manifest.hop_length = 400;
 
         manifest.content_dim = 256;
@@ -649,6 +675,32 @@ mod tests {
         assert!(manifest.validate().is_err());
         manifest.generator_file = "voice.onnx".into();
         manifest.validate().unwrap();
+    }
+
+    #[test]
+    fn rnd_noise_uses_the_pytorch_posterior_std() {
+        // The generator's latent noise must have std 0.66666 (PyTorch
+        // `randn * 0.66666`) instead of 1.0, otherwise the generator adds
+        // audible breathiness/hoarseness.
+        let mut rng = NoiseRng::default();
+        let mut rnd = vec![0.0_f32; 40_000];
+        fill_rnd_noise(&mut rng, &mut rnd);
+        let mean = rnd.iter().sum::<f32>() / rnd.len() as f32;
+        let var = rnd.iter().map(|v| (v - mean) * (v - mean)).sum::<f32>() / rnd.len() as f32;
+        let std = var.sqrt();
+        assert!(
+            (std - 0.66666).abs() < 0.015,
+            "rnd std {std} should be close to 0.66666"
+        );
+        assert!(mean.abs() < 0.02, "rnd mean {mean} should be near zero");
+        assert!(rnd.iter().all(|v| v.is_finite()));
+        // Same underlying normal draws as the unscaled RNG.
+        let mut plain = NoiseRng::default();
+        let mut unscaled = vec![0.0_f32; 40_000];
+        plain.fill_normal(&mut unscaled);
+        for (scaled, raw) in rnd.iter().zip(&unscaled) {
+            assert!((scaled - raw * RND_STD_SCALE).abs() < 1e-6);
+        }
     }
 
     #[test]
