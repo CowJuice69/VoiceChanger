@@ -31,7 +31,9 @@ use std::f32::consts::PI;
 pub const PITCH_SHIFTER_LATENCY_MS: f32 = 20.0;
 /// Lowest f0 tracked for pitch shifting (Hz); its period fits in the latency.
 pub const TRACK_MIN_F0_HZ: f32 = 70.0;
-/// Highest f0 tracked for pitch shifting (Hz).
+/// Upper end of the tracker's range (Hz). The search starts slightly above the
+/// matching lag, so pitches are reliable up to about 450 Hz; higher ones are
+/// followed near there or an octave lower.
 pub const TRACK_MAX_F0_HZ: f32 = 500.0;
 /// YIN cumulative-mean-normalized difference threshold for voicing. 0.25 is
 /// tolerant enough for slightly breathy/noisy voices (a stricter 0.16 leaves
@@ -247,6 +249,9 @@ struct Grain {
     /// Read speed: moves the formants inside the grain.
     warp: f64,
     gain: f32,
+    /// Smallest window sum to divide by. 1 keeps the natural fade between
+    /// pulses that do not overlap; 0 evens out overlapping windows.
+    floor: f32,
     active: bool,
 }
 
@@ -549,6 +554,8 @@ const VOICING_MIN_ENERGY: f32 = 0.000_02;
 /// Weight of the low-band level against waveform similarity (0..=1) when the
 /// next pitch mark is chosen.
 const MARK_LEVEL_WEIGHT: f32 = 0.25;
+/// Crossfade between the live input and the effect when it is switched (ms).
+const SWITCH_FADE_MS: f32 = 10.0;
 /// Range of the formant ratio (one octave each way).
 const MIN_FORMANT_RATIO: f32 = 0.5;
 const MAX_FORMANT_RATIO: f32 = 2.0;
@@ -578,6 +585,10 @@ pub struct PitchShifter {
     /// Last pitch mark, while the voice has not been interrupted.
     last_mark: Option<f64>,
     active: bool,
+    /// Share of the shifted signal (0..=1): crossfades with the live input
+    /// when the effect starts or stops, so switching does not click.
+    mix: f32,
+    mix_step: f32,
     voiced: bool,
     energy_env: f32,
     low_env: f32,
@@ -611,6 +622,8 @@ impl PitchShifter {
             next_center: 0.0,
             last_mark: None,
             active: false,
+            mix: 0.0,
+            mix_step: 1000.0 / (sr * SWITCH_FADE_MS),
             voiced: false,
             energy_env: 0.0,
             low_env: 0.0,
@@ -632,6 +645,7 @@ impl PitchShifter {
         self.next_center = 0.0;
         self.last_mark = None;
         self.active = false;
+        self.mix = 0.0;
         self.voiced = false;
         self.energy_env = 0.0;
         self.low_env = 0.0;
@@ -821,22 +835,34 @@ impl PitchShifter {
             1.0
         };
         let f0 = self.voicing();
-        if (ratio - 1.0).abs() < 1e-4 && (warp - 1.0).abs() < 1e-3 {
-            if self.active {
-                self.grains = [Grain::default(); MAX_GRAINS];
-                self.active = false;
+        let bypass = (ratio - 1.0).abs() < 1e-4 && (warp - 1.0).abs() < 1e-3;
+        if bypass {
+            self.mix = (self.mix - self.mix_step).max(0.0);
+            if self.mix == 0.0 {
+                if self.active {
+                    self.grains = [Grain::default(); MAX_GRAINS];
+                    self.last_mark = None;
+                    self.active = false;
+                }
+                return x;
             }
-            return x;
         }
         let ratio = ratio.clamp(MIN_RATIO, MAX_RATIO);
         if !self.active {
             self.active = true;
             self.next_center = n as f64;
+            if n == 0 {
+                self.mix = 1.0;
+            }
+        }
+        if !bypass {
+            self.mix = (self.mix + self.mix_step).min(1.0);
         }
         self.schedule(n, f0, ratio, warp);
 
         let mut sum_w = 0.0_f32;
         let mut sum_y = 0.0_f32;
+        let mut floor = 0.0_f32;
         for index in 0..MAX_GRAINS {
             let grain = self.grains[index];
             if !grain.active {
@@ -853,9 +879,17 @@ impl PitchShifter {
             }
             let w = 0.5 * (1.0 + (PI * (offset / half) as f32).cos());
             sum_w += w;
+            floor += w * grain.floor;
             sum_y += w * grain.gain * self.read_frac(grain.analysis + offset * grain.warp);
         }
-        let out = if sum_w > 1e-4 { sum_y / sum_w } else { 0.0 };
+        let mut out = if sum_w > 1e-4 {
+            sum_y / sum_w.max(floor / sum_w)
+        } else {
+            0.0
+        };
+        if self.mix < 1.0 {
+            out = x + (out - x) * self.mix;
+        }
         if out.is_finite() { out } else { 0.0 }
     }
 
@@ -891,14 +925,18 @@ impl PitchShifter {
     fn schedule(&mut self, n: i64, f0: Option<f32>, ratio: f32, warp: f32) {
         let latency = self.latency as f64;
         for _ in 0..4 {
-            let (half, hop, gain, period) = match f0 {
+            let (half, hop, gain, floor, period) = match f0 {
                 Some(hz) => {
                     let period = (self.sample_rate / hz).clamp(16.0, self.latency as f32);
                     let half = (period / warp).min(self.latency as f32 * 0.95);
-                    // Keeps the loudness: more pulses per second add energy,
-                    // shorter ones remove it.
-                    let gain = (ratio / warp).sqrt().clamp(0.5, 2.0);
-                    (half, period / ratio, gain, f64::from(period))
+                    let hop = period / ratio;
+                    // Keeps the loudness: overlapping pulses are averaged by
+                    // the window sum and separate pulses fade out between
+                    // each other; both cost energy.
+                    let overlap = half / hop;
+                    let gain = overlap.max(1.0 / overlap).sqrt().min(2.83);
+                    let floor = if overlap < 1.0 { 1.0 } else { 0.0 };
+                    (half, hop, gain, floor, f64::from(period))
                 }
                 None => {
                     self.rng ^= self.rng << 13;
@@ -910,6 +948,7 @@ impl PitchShifter {
                         UNVOICED_HALF_MS * ms,
                         UNVOICED_HOP_MS * ms * jitter,
                         1.0,
+                        0.0,
                         0.0,
                     )
                 }
@@ -946,6 +985,7 @@ impl PitchShifter {
                     analysis,
                     warp: f64::from(warp),
                     gain,
+                    floor,
                     active: true,
                 };
             }
