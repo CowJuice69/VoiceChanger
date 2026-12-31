@@ -133,6 +133,10 @@ cargo about generate --offline about.hbs -o THIRD_PARTY_LICENSES.md   # refresh 
 
 VoiceChanger is free, open source and has no paid tier. If it's useful to you, you can buy me a coffee on Ko-fi: **[ko-fi.com/cowjuice69](https://ko-fi.com/cowjuice69)**.
 
+## 🙏 Credits
+
+Created and maintained by [CowJuice69](https://github.com/CowJuice69). Bug fixes, code review and translation with help from [Claude](https://claude.com) (Anthropic) and [DeepSeek](https://www.deepseek.com).
+
 ## 📄 License
 
 Project code: **MIT** — see [`LICENSE`](LICENSE) (© 2026 CowJuice69). Third-party components keep their own licenses: VB-Cable is VB-Audio donationware (bundled AS IS, see [`vendor/vb-cable/README.md`](vendor/vb-cable/README.md)), DirectML follows Microsoft's DirectML terms, and the full list is in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
