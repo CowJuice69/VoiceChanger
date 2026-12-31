@@ -6,6 +6,7 @@
 
 mod converter;
 mod i18n;
+mod single_instance;
 mod tray;
 mod ui_kit;
 mod updater;
@@ -94,6 +95,31 @@ fn saved_window_pos(pos: Option<[f32; 2]>) -> Option<egui::Pos2> {
 }
 
 fn main() -> eframe::Result {
+    // Single-instance guard: a second launch brings the existing window
+    // forward and exits instead of opening a second microphone/output engine.
+    // The updater starts the new executable with `--restarted-by-update`: it
+    // waits briefly for the old process to exit and release the mutex, then
+    // becomes the primary instance (never quits itself).
+    let mut instance_guard = None;
+    if single_instance::is_update_restart() {
+        for _ in 0..60 {
+            if let single_instance::Acquire::Primary(guard) = single_instance::acquire() {
+                instance_guard = Some(guard);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    } else {
+        match single_instance::acquire() {
+            single_instance::Acquire::Primary(guard) => instance_guard = Some(guard),
+            single_instance::Acquire::AlreadyRunning => {
+                single_instance::bring_existing_window_forward();
+                return Ok(());
+            }
+        }
+    }
+    let _keep_guard_alive = instance_guard;
+
     let data_dir = default_data_dir();
     let settings = load_settings(&data_dir);
     let mut viewport = egui::ViewportBuilder::default()

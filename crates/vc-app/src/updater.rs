@@ -263,7 +263,12 @@ pub fn install_update(new_exe: &Path) -> Result<(), String> {
     let current = std::env::current_exe()
         .map_err(|err| format!("could not locate the running executable: {err}"))?;
     let backup = swap_exe(new_exe, &current)?;
-    match std::process::Command::new(&current).spawn() {
+    // Tell the new version it was started by the updater so the
+    // single-instance guard lets it take over from this (exiting) process.
+    match std::process::Command::new(&current)
+        .arg(crate::single_instance::UPDATE_RESTART_ARG)
+        .spawn()
+    {
         Ok(_) => {
             let _ = fs::remove_file(new_exe);
             Ok(())
