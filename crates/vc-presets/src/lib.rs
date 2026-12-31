@@ -16,8 +16,11 @@ pub const APP_DIR_NAME: &str = "VoiceChanger";
 const PRESETS_FILE: &str = "presets.json";
 const SETTINGS_FILE: &str = "settings.json";
 /// Version of the built-in preset list, stored as [`AppSettings::presets_schema`]
-/// once the matching migration ran (`1` = Baby and Woman were offered).
-pub const PRESETS_SCHEMA: u32 = 1;
+/// once the matching migration ran:
+/// - `1` = Baby and Woman were offered;
+/// - `2` = Woman and Baby use a target speaking f0 instead of fixed
+///   semitones (old built-in values are migrated only when untouched).
+pub const PRESETS_SCHEMA: u32 = 2;
 
 /// A named voice effect configuration.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -37,6 +40,11 @@ pub struct Preset {
     pub robot_mix: f32,
     pub reverb_mix: f32,
     pub gain_db: f32,
+    /// Optional target speaking f0 in Hz (60..=600): the pitch shift adapts
+    /// to the speaker's tracked median f0 instead of using a fixed number of
+    /// semitones (`pitch_semitones` then acts as a manual offset).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_f0: Option<f32>,
 }
 
 impl Default for Preset {
@@ -55,6 +63,7 @@ impl Default for Preset {
             robot_mix: 0.0,
             reverb_mix: 0.0,
             gain_db: 0.0,
+            target_f0: None,
         }
     }
 }
@@ -77,6 +86,7 @@ impl Preset {
             robot_mix: p.robot_mix,
             reverb_mix: p.reverb_mix,
             gain_db: p.gain_db,
+            target_f0: p.target_f0,
         }
     }
 
@@ -95,6 +105,7 @@ impl Preset {
             robot_mix: self.robot_mix,
             reverb_mix: self.reverb_mix,
             gain_db: self.gain_db,
+            target_f0: self.target_f0,
         }
         .clamped()
     }
@@ -192,28 +203,97 @@ impl Preset {
             },
             // Newer built-ins are appended after the original nine so the
             // Ctrl+Alt+1..8 hotkey slots keep pointing at the same presets.
+            // Baby and Woman (schema 2) use a target speaking f0: a fixed
+            // number of semitones cannot suit every speaker (from 110 Hz,
+            // +9 st only reaches ~185 Hz, not a child-like pitch). The shift
+            // adapts to the speaker's median f0; the formant position is set
+            // independently. An adult voice never becomes a real child's or
+            // woman's voice; these are starting points tuned by measurement.
             Preset {
                 name: "Baby".to_string(),
-                pitch_semitones: 9.0,
-                formant_semitones: 9.0,
+                pitch_semitones: 0.0,
+                formant_semitones: 7.0,
                 gate_threshold_db: -45.0,
-                eq_low_db: -2.0,
-                eq_mid_db: 1.0,
-                eq_high_db: 2.5,
+                target_f0: Some(400.0),
                 ..Preset::default()
             },
             Preset {
                 name: "Woman".to_string(),
-                pitch_semitones: 6.0,
-                formant_semitones: 5.0,
+                pitch_semitones: 0.0,
+                formant_semitones: 2.75,
                 gate_threshold_db: -50.0,
-                eq_low_db: -2.0,
-                eq_mid_db: 1.5,
-                eq_high_db: 2.0,
+                eq_low_db: -1.0,
+                eq_mid_db: 0.5,
+                eq_high_db: 0.5,
+                target_f0: Some(205.0),
                 ..Preset::default()
             },
         ]
     }
+}
+
+/// Baby as it was built before schema 2 (fixed +9 st pitch and formants).
+/// Only used to recognise untouched copies during the migration.
+fn legacy_baby() -> Preset {
+    Preset {
+        name: "Baby".to_string(),
+        pitch_semitones: 9.0,
+        formant_semitones: 9.0,
+        gate_threshold_db: -45.0,
+        eq_low_db: -2.0,
+        eq_mid_db: 1.0,
+        eq_high_db: 2.5,
+        ..Preset::default()
+    }
+}
+
+/// Woman as it was built before schema 2 (fixed +6 st pitch, +5 st formants).
+fn legacy_woman() -> Preset {
+    Preset {
+        name: "Woman".to_string(),
+        pitch_semitones: 6.0,
+        formant_semitones: 5.0,
+        gate_threshold_db: -50.0,
+        eq_low_db: -2.0,
+        eq_mid_db: 1.5,
+        eq_high_db: 2.0,
+        ..Preset::default()
+    }
+}
+
+/// Schema-2 migration for `presets.json`: replaces Baby and Woman only when
+/// they still hold the exact old built-in values (all parameters, including
+/// the name in English or Portuguese), so any user edit is preserved. The
+/// stored display name (e.g. `Bebê`, `Mulher`) is kept. Returns `true` when
+/// the list changed.
+pub fn migrate_target_f0_builtins(list: &mut Vec<Preset>) -> bool {
+    let builtins = Preset::builtin();
+    let mut changed = false;
+    for preset in list.iter_mut() {
+        let canonical = builtin_canonical(&preset.name);
+        let new_preset = match canonical {
+            Some("Baby") => builtins.iter().find(|p| p.name == "Baby"),
+            Some("Woman") => builtins.iter().find(|p| p.name == "Woman"),
+            _ => None,
+        };
+        let Some(new_preset) = new_preset else {
+            continue;
+        };
+        let legacy = match canonical {
+            Some("Baby") => legacy_baby(),
+            Some("Woman") => legacy_woman(),
+            _ => continue,
+        };
+        let mut expected = legacy;
+        expected.name = preset.name.clone();
+        if preset.sanitized() == expected.sanitized() {
+            let keep_name = preset.name.clone();
+            *preset = new_preset.clone();
+            preset.name = keep_name;
+            changed = true;
+        }
+    }
+    changed
 }
 
 /// Canonical English name of a built-in preset, accepting the localized
@@ -389,10 +469,13 @@ pub fn load_presets(dir: &Path, schema: u32) -> Vec<Preset> {
     if presets.is_empty() {
         presets = Preset::builtin();
         changed = true;
-    } else if schema < PRESETS_SCHEMA && merge_new_builtins(&mut presets) {
-        // Older presets.json files predate Baby/Woman: append the new
-        // built-ins once and persist the upgraded list.
-        changed = true;
+    } else if schema < PRESETS_SCHEMA {
+        // Older presets.json files predate Baby/Woman (append them once) and
+        // schema 1 files still hold the old fixed-semitone Baby/Woman values
+        // (replace only untouched copies with the target-f0 versions).
+        let merged = schema < 1 && merge_new_builtins(&mut presets);
+        let migrated = migrate_target_f0_builtins(&mut presets);
+        changed |= merged || migrated;
     }
     if changed && (!damaged || set_aside(&path)) {
         let _ = save_presets(dir, &presets);
@@ -514,24 +597,98 @@ mod tests {
                 "Woman"
             ]
         );
+        // Baby and Woman (schema 2) target a speaking f0 instead of fixed
+        // semitones; formants are set independently and the old large EQ
+        // boosts are gone (Baby has no EQ boost at all).
         let baby = presets.iter().find(|p| p.name == "Baby").unwrap();
-        assert_eq!(baby.pitch_semitones, 9.0);
-        assert_eq!(baby.formant_semitones, 9.0);
-        assert!(baby.eq_high_db > 0.0);
+        assert_eq!(baby.pitch_semitones, 0.0, "no fixed semitone shift");
+        assert_eq!(baby.target_f0, Some(400.0));
+        assert!((6.0..=8.0).contains(&baby.formant_semitones));
+        assert_eq!(baby.eq_low_db, 0.0);
+        assert_eq!(baby.eq_mid_db, 0.0);
+        assert_eq!(baby.eq_high_db, 0.0);
         let woman = presets.iter().find(|p| p.name == "Woman").unwrap();
-        assert_eq!(woman.pitch_semitones, 6.0);
-        assert_eq!(woman.formant_semitones, 5.0);
-        assert!(woman.eq_low_db < 0.0 && woman.eq_high_db > 0.0);
-        // Baby is higher-pitched than Woman, and both sit between High and
-        // the Chipmunk extreme (or at it) without being identical to them.
-        let high = presets.iter().find(|p| p.name == "High").unwrap();
-        assert!(baby.pitch_semitones > woman.pitch_semitones);
-        assert!(woman.pitch_semitones > high.pitch_semitones);
+        assert_eq!(woman.pitch_semitones, 0.0);
+        assert_eq!(woman.target_f0, Some(205.0));
+        assert!((2.5..=3.0).contains(&woman.formant_semitones));
+        assert!(woman.eq_low_db >= -2.0 && woman.eq_high_db <= 1.0);
+        // Baby has the higher target pitch of the two, both are in the adult
+        // female / higher range rather than the speaker's own low pitch.
+        assert!(baby.target_f0 > woman.target_f0);
         for preset in &presets {
             assert!(!preset.name.trim().is_empty());
             let roundtrip = preset.to_dsp();
             assert_eq!(roundtrip, preset.to_dsp().clamped());
         }
+    }
+
+    #[test]
+    fn schema2_migration_replaces_only_untouched_old_baby_and_woman() {
+        let dir = temp_dir("schema2");
+        let _ = fs::remove_dir_all(&dir);
+
+        // A schema-1 presets.json: old built-in values (one localized) plus a
+        // user-edited copy of Woman and a custom preset.
+        let mut list = Preset::builtin();
+        for preset in &mut list {
+            if preset.name == "Baby" {
+                *preset = legacy_baby();
+                preset.name = "Bebê".to_string();
+            } else if preset.name == "Woman" {
+                *preset = legacy_woman();
+                preset.name = "Mulher".to_string();
+            }
+        }
+        let mut edited_woman = legacy_woman();
+        edited_woman.name = "My edited woman".to_string();
+        edited_woman.formant_semitones = 4.5; // user edit
+        list.push(edited_woman.clone());
+        let mut edited_baby = legacy_baby();
+        edited_baby.name = "Baby".to_string();
+        edited_baby.pitch_semitones = 8.0; // user edit
+        list.retain(|p| p.name != "Baby");
+        list.push(edited_baby.clone());
+        list.push(Preset {
+            name: "Custom".to_string(),
+            target_f0: Some(180.0),
+            ..Preset::default()
+        });
+        save_presets(&dir, &list).unwrap();
+
+        let loaded = super::load_presets(&dir, 1);
+        let get = |name: &str| loaded.iter().find(|p| p.name == name).unwrap();
+        // Untouched old built-ins were upgraded in place; the localized
+        // display names survive.
+        let baby = get("Bebê");
+        assert_eq!(baby.target_f0, Some(400.0));
+        assert_eq!(baby.pitch_semitones, 0.0);
+        assert_eq!(baby.name, "Bebê");
+        let woman = get("Mulher");
+        assert_eq!(woman.target_f0, Some(205.0));
+        assert_eq!(woman.pitch_semitones, 0.0);
+        assert_eq!(woman.name, "Mulher");
+        // Edited presets and custom presets are never overwritten.
+        assert_eq!(get("My edited woman"), &edited_woman);
+        assert_eq!(get("Baby"), &edited_baby);
+        assert_eq!(get("Custom").target_f0, Some(180.0));
+        assert_eq!(loaded.len(), list.len());
+        // The upgraded list was persisted; a schema-2 load changes nothing.
+        let saved: Vec<Preset> =
+            serde_json::from_str(&fs::read_to_string(dir.join(PRESETS_FILE)).unwrap()).unwrap();
+        assert_eq!(saved, loaded);
+        assert_eq!(super::load_presets(&dir, PRESETS_SCHEMA), loaded);
+
+        // A user who already removed them keeps them removed.
+        let mut removed = list.clone();
+        removed.retain(|p| p.name != "Bebê" && p.name != "Mulher");
+        save_presets(&dir, &removed).unwrap();
+        let loaded = super::load_presets(&dir, 1);
+        assert!(
+            !loaded
+                .iter()
+                .any(|p| p.name == "Bebê" || p.name == "Mulher")
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -616,12 +773,22 @@ mod tests {
             robot_mix: 0.3,
             reverb_mix: 0.2,
             gain_db: -2.0,
+            target_f0: Some(205.0),
         };
         let json = preset.to_json().unwrap();
         let parsed = Preset::from_json(&json).unwrap();
         assert_eq!(parsed, preset);
         assert!(json.contains("\"pitch_semitones\": 2.5"));
         assert!(json.contains("\"reverb_mix\": 0.2"));
+        assert!(json.contains("\"target_f0\": 205.0"));
+        // Presets without a target f0 keep the old JSON shape (field omitted).
+        let plain = Preset {
+            target_f0: None,
+            ..preset
+        };
+        let plain_json = plain.to_json().unwrap();
+        assert!(!plain_json.contains("target_f0"), "{plain_json}");
+        assert_eq!(Preset::from_json(&plain_json).unwrap(), plain);
     }
 
     #[test]
@@ -635,6 +802,18 @@ mod tests {
         );
         assert_eq!(parsed.reverb_mix, 0.0);
         assert_eq!(parsed.gain_db, 0.0);
+        assert_eq!(parsed.target_f0, None);
+    }
+
+    #[test]
+    fn target_f0_is_sanitized_to_the_supported_hz_range() {
+        let parsed = Preset::from_json(
+            r#"{"name": "High target", "target_f0": 9999, "pitch_semitones": 0}"#,
+        )
+        .unwrap();
+        assert_eq!(parsed.target_f0, None, "out-of-range target is dropped");
+        let parsed = Preset::from_json(r#"{"name": "Baby", "target_f0": 400}"#).unwrap();
+        assert_eq!(parsed.target_f0, Some(400.0));
     }
 
     #[test]

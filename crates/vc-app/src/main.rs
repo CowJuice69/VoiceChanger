@@ -5265,6 +5265,34 @@ impl VoiceChangerApp {
                 "Pitch muda o tom. Formants mudam o 'tamanho' aparente da voz, \
                      de forma independente (ex.: pitch +4 e formants +2)."
             ));
+            // Optional target speaking pitch (used by Woman and Baby): the
+            // shift adapts to the speaker's own median f0.
+            let mut target_on = self.params.target_f0.is_some();
+            let old_on = target_on;
+            let mut target_hz = self.params.target_f0.unwrap_or(210.0);
+            let old_hz = target_hz;
+            ui.horizontal(|ui| {
+                ui.checkbox(
+                    &mut target_on,
+                    lt!(l, "Target pitch", "Tom alvo"),
+                )
+                .on_hover_text(lt!(
+                    l,
+                    "Adapt the pitch shift to the speaker: the median voiced f0 is tracked and shifted towards this value, so the same preset fits a low and a high voice. Pitch above stays as a manual offset. The first estimate applies at once; later drift glides slowly (no jumps inside a sentence).",
+                    "Adapta o deslocamento de tom ao falante: a mediana do f0 vozeado é acompanhada e deslocada para este valor, para o mesmo preset servir a vozes graves e agudas. O Pitch acima fica como desvio manual. A primeira estimativa aplica-se logo; a deriva posterior desliza lentamente (sem saltos no meio da frase)."
+                ));
+                if target_on {
+                    ui.add(
+                        egui::Slider::new(&mut target_hz, 60.0..=500.0)
+                            .suffix(" Hz")
+                            .step_by(5.0),
+                    );
+                }
+            });
+            if target_on != old_on || (target_on && (target_hz - old_hz).abs() > 0.01) {
+                self.params.target_f0 = target_on.then(|| target_hz.clamp(60.0, 600.0));
+                changed = true;
+            }
         });
 
         egui::CollapsingHeader::new("Gate").show(ui, |ui| {

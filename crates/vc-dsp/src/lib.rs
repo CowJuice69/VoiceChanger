@@ -18,7 +18,9 @@ pub use formant::{
     FormantWarper, frame_size as formant_frame_size, latency_samples as formant_latency_samples,
 };
 pub use noise_suppress::{NOISE_SUPPRESS_RATE, NoiseSuppressor};
-pub use pitch::{F0Tracker, PITCH_SHIFTER_LATENCY_MS, PitchShifter};
+pub use pitch::{
+    F0Tracker, PITCH_SHIFTER_LATENCY_MS, PitchShifter, TargetPitch, sanitize_target_f0,
+};
 
 /// Window used by the delay-line pitch shifter, in milliseconds.
 pub const DEFAULT_PITCH_WINDOW_MS: f32 = 20.0;
@@ -54,6 +56,11 @@ pub struct DspParams {
     pub reverb_mix: f32,
     /// Output gain in dB (-24..=12).
     pub gain_db: f32,
+    /// Optional target speaking f0 in Hz (60..=600) for presets such as Woman
+    /// and Baby: the chain tracks the speaker's median voiced f0 and adapts
+    /// the pitch shift towards this value, with `pitch_semitones` as a manual
+    /// offset. `None` uses only the fixed `pitch_semitones` shift.
+    pub target_f0: Option<f32>,
 }
 
 impl Default for DspParams {
@@ -71,6 +78,7 @@ impl Default for DspParams {
             robot_mix: 0.0,
             reverb_mix: 0.0,
             gain_db: 0.0,
+            target_f0: None,
         }
     }
 }
@@ -91,6 +99,7 @@ impl DspParams {
             robot_mix: clamp_finite(self.robot_mix, 0.0, 1.0, 0.0),
             reverb_mix: clamp_finite(self.reverb_mix, 0.0, 1.0, 0.0),
             gain_db: clamp_finite(self.gain_db, -24.0, 12.0, 0.0),
+            target_f0: sanitize_target_f0(self.target_f0),
         }
     }
 }
@@ -118,6 +127,8 @@ pub struct AtomicDspParams {
     robot: AtomicU32,
     reverb: AtomicU32,
     gain: AtomicU32,
+    /// Target f0 in Hz; `0.0` bits mean `None` (no target pitch).
+    target_f0: AtomicU32,
 }
 
 impl Default for AtomicDspParams {
@@ -142,6 +153,7 @@ impl AtomicDspParams {
             robot: AtomicU32::new(p.robot_mix.to_bits()),
             reverb: AtomicU32::new(p.reverb_mix.to_bits()),
             gain: AtomicU32::new(p.gain_db.to_bits()),
+            target_f0: AtomicU32::new(p.target_f0.unwrap_or(0.0).to_bits()),
         }
     }
 
@@ -165,6 +177,8 @@ impl AtomicDspParams {
         self.robot.store(p.robot_mix.to_bits(), Ordering::Relaxed);
         self.reverb.store(p.reverb_mix.to_bits(), Ordering::Relaxed);
         self.gain.store(p.gain_db.to_bits(), Ordering::Relaxed);
+        self.target_f0
+            .store(p.target_f0.unwrap_or(0.0).to_bits(), Ordering::Relaxed);
     }
 
     pub fn load(&self) -> DspParams {
@@ -181,6 +195,9 @@ impl AtomicDspParams {
             robot_mix: f32::from_bits(self.robot.load(Ordering::Relaxed)),
             reverb_mix: f32::from_bits(self.reverb.load(Ordering::Relaxed)),
             gain_db: f32::from_bits(self.gain.load(Ordering::Relaxed)),
+            target_f0: sanitize_target_f0(Some(f32::from_bits(
+                self.target_f0.load(Ordering::Relaxed),
+            ))),
         }
     }
 }
@@ -323,6 +340,8 @@ pub struct DspChain {
     eq: ToneEq,
     drive: DriveRobot,
     reverb: Reverb,
+    /// Slow automatic pitch matching towards `DspParams::target_f0`.
+    target_pitch: TargetPitch,
 }
 
 impl DspChain {
@@ -336,6 +355,7 @@ impl DspChain {
             eq: ToneEq::new(sr),
             drive: DriveRobot::new(),
             reverb: Reverb::new(sr),
+            target_pitch: TargetPitch::new(),
         }
     }
 
@@ -350,6 +370,7 @@ impl DspChain {
         self.eq.reset();
         self.drive.reset();
         self.reverb.reset();
+        self.target_pitch.reset();
     }
 
     /// Processes one sample. Prefer [`Self::process_block`] in real-time code.
@@ -385,7 +406,24 @@ impl DspChain {
     /// keeps the full effects voice instead of leaking a raw/gated microphone.
     pub fn process_after_gate(&mut self, block: &mut [f32], p: &DspParams) {
         let p = p.clamped();
-        let ratio = ratio_from_semitones(p.pitch_semitones);
+        // Target-f0 presets (Woman, Baby, custom) adapt the pitch shift to the
+        // speaker's tracked median f0; the manual Pitch slider is an offset.
+        // The very first estimate applies at once, later drift glides slowly.
+        let effective_pitch = match p.target_f0 {
+            Some(target_hz) => {
+                let elapsed_s = block.len() as f32 / self.sample_rate;
+                let median = self.pitch.median_f0_hz();
+                let auto = self.target_pitch.update(median, elapsed_s, target_hz);
+                (p.pitch_semitones + auto).clamp(-12.0, 24.0)
+            }
+            None => {
+                if self.target_pitch.estimate_hz().is_some() {
+                    self.target_pitch.reset();
+                }
+                p.pitch_semitones
+            }
+        };
+        let ratio = ratio_from_semitones(effective_pitch);
         // The TD-PSOLA pitch shifter copies grains verbatim, so it moves pitch
         // without moving the formants: `formant_semitones` is the final
         // formant position relative to the natural voice (no compensation of
@@ -420,6 +458,7 @@ impl DspChain {
         self.eq.reset();
         self.drive.reset();
         self.reverb.reset();
+        self.target_pitch.reset();
     }
 }
 
@@ -434,7 +473,7 @@ pub fn estimate_dsp_latency_ms(sample_rate: f32, p: &DspParams) -> f32 {
     let p = p.clamped();
     let sr = sample_rate.max(1.0);
     let mut ms = 0.0;
-    if p.pitch_semitones.abs() > 0.05 {
+    if p.pitch_semitones.abs() > 0.05 || p.target_f0.is_some() {
         ms += PITCH_SHIFTER_LATENCY_MS;
     }
     if p.formant_semitones.abs() > 0.05 {
@@ -478,6 +517,7 @@ mod tests {
             robot_mix: -1.0,
             reverb_mix: 5.0,
             gain_db: 100.0,
+            target_f0: Some(9999.0),
         }
         .clamped();
         assert_eq!(p.pitch_semitones, 12.0);
@@ -492,6 +532,7 @@ mod tests {
         assert_eq!(p.robot_mix, 0.0);
         assert_eq!(p.reverb_mix, 1.0);
         assert_eq!(p.gain_db, 12.0);
+        assert_eq!(p.target_f0, None, "out-of-range target f0 is dropped");
     }
 
     #[test]
@@ -510,6 +551,7 @@ mod tests {
             robot_mix: 0.25,
             reverb_mix: 0.4,
             gain_db: -6.0,
+            target_f0: Some(205.0),
         };
         atomic.store(&p);
         let loaded = atomic.load();
@@ -556,6 +598,59 @@ mod tests {
         }
     }
 
+    fn goertzel(samples: &[f32], freq: f32) -> f32 {
+        let mut re = 0.0_f32;
+        let mut im = 0.0_f32;
+        for (i, &v) in samples.iter().enumerate() {
+            let ph = TAU * freq * i as f32 / SR;
+            re += v * ph.cos();
+            im += v * ph.sin();
+        }
+        (re * re + im * im).sqrt() / (samples.len() as f32 * 0.5)
+    }
+
+    #[test]
+    fn target_f0_preset_adapts_the_pitch_to_the_speaker() {
+        // A 150 Hz speaker with a preset targeting 300 Hz: the chain tracks
+        // the speaker and shifts the voiced tone to ~300 Hz by itself.
+        let params = DspParams {
+            gate_threshold_db: -80.0,
+            target_f0: Some(300.0),
+            ..Default::default()
+        };
+        let input: Vec<f32> = (0..144_000)
+            .map(|n| {
+                let t = n as f32 / SR;
+                let mut v = 0.0;
+                for h in 1..=8 {
+                    v += (0.8 / h as f32) * (TAU * 150.0 * h as f32 * t).sin();
+                }
+                v
+            })
+            .collect();
+        let mut out = input;
+        let mut chain = DspChain::new(SR, 20.0);
+        for chunk in out.chunks_mut(480) {
+            chain.process_block(chunk, &params);
+        }
+        let seg = &out[72_000..132_000];
+        let at_target = goertzel(seg, 300.0);
+        let at_source = goertzel(seg, 150.0);
+        assert!(
+            at_target > at_source * 2.0 && at_target > 0.05,
+            "expected energy at 300 Hz: target {at_target:.3}, source {at_source:.3}"
+        );
+    }
+
+    #[test]
+    fn target_f0_latency_counts_the_pitch_shifter() {
+        let params = DspParams {
+            target_f0: Some(205.0),
+            ..Default::default()
+        };
+        assert!((estimate_dsp_latency_ms(SR, &params) - PITCH_SHIFTER_LATENCY_MS).abs() < 0.01);
+    }
+
     #[test]
     fn chain_is_block_size_independent_when_all_effects_are_active() {
         let params = DspParams {
@@ -571,6 +666,7 @@ mod tests {
             robot_mix: 0.2,
             reverb_mix: 0.3,
             gain_db: -3.0,
+            target_f0: None,
         };
         let input = sine(330.0, 8192);
 

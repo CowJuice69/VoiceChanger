@@ -30,26 +30,152 @@ pub const PITCH_SHIFTER_LATENCY_MS: f32 = 15.0;
 pub const TRACK_MIN_F0_HZ: f32 = 70.0;
 /// Highest f0 tracked for pitch shifting (Hz).
 pub const TRACK_MAX_F0_HZ: f32 = 500.0;
-/// Minimum normalized autocorrelation for a frame to count as voiced.
-const VOICING_THRESHOLD: f32 = 0.45;
-/// Lowest ratio supported (~-10.3 semitones). An exact one-octave downshift
+/// YIN cumulative-mean-normalized difference threshold for voicing. 0.25 is
+/// tolerant enough for slightly breathy/noisy voices (a stricter 0.16 leaves
+/// too many voiced frames of low, whispery male speech unvoiced).
+const YIN_THRESHOLD: f32 = 0.25;
+/// Lowest ratio supported (~-9.4 semitones). An exact one-octave downshift
 /// (ratio 0.5) is mathematically degenerate for overlap-add: every grain is
 /// placed a whole number of input periods later, so the windowed copies sum
-/// back to the original pitch (the new fundamental falls on the Hann nulls).
-/// The range therefore stops just above 0.5; all built-in voice presets stay
-/// well inside it (Monster is -7 st, ratio 0.667).
-pub const MIN_RATIO: f32 = 0.55;
+/// back to the original pitch (the new fundamental falls on the Hann nulls),
+/// and the 2-period Hann window would only touch at zeros. The range
+/// therefore stops just above 0.5; all built-in voice presets stay well
+/// inside it (Monster is -7 st, ratio 0.667).
+pub const MIN_RATIO: f32 = 0.58;
 /// Highest ratio supported (two octaves up, enough for a 110 Hz speaker to
 /// reach a 400 Hz target preset).
 pub const MAX_RATIO: f32 = 4.0;
 
+/// Accepted range for an effects target f0 (Hz).
+pub const TARGET_F0_MIN_HZ: f32 = 60.0;
+/// Accepted range for an effects target f0 (Hz).
+pub const TARGET_F0_MAX_HZ: f32 = 600.0;
+/// Smallest automatic shift towards a target f0 (semitones).
+pub const TARGET_MIN_SHIFT_ST: f32 = -12.0;
+/// Largest automatic shift towards a target f0 (semitones; ratio 4).
+pub const TARGET_MAX_SHIFT_ST: f32 = 24.0;
+/// Adaptation time constant of the effects speaker-f0 estimate (seconds).
+pub const TARGET_ADAPT_TAU_S: f32 = 2.0;
+/// Maximum glide of the automatic shift per second (semitones/s).
+pub const TARGET_MAX_SHIFT_SLEW_ST_PER_S: f32 = 1.5;
+
+/// Keeps a valid target f0 (Hz) or drops invalid values.
+pub fn sanitize_target_f0(target: Option<f32>) -> Option<f32> {
+    target.filter(|hz| hz.is_finite() && (TARGET_F0_MIN_HZ..=TARGET_F0_MAX_HZ).contains(hz))
+}
+
+/// Slow automatic pitch matching towards a target f0 for the voice-effects
+/// chain (target pitch presets such as Woman and Baby).
+///
+/// Like the RVC auto-pitch tracker, it follows the speaker's median voiced
+/// f0 (from [`PitchShifter::median_f0_hz`]) slowly, ignores octave outliers,
+/// glides the applied shift at a bounded rate so there are no jumps inside a
+/// sentence, and snaps to the new matching shift when the first estimate
+/// arrives or when the target itself changes (preset switch).
+#[derive(Clone, Debug)]
+pub struct TargetPitch {
+    estimate_log2: Option<f32>,
+    applied_st: f32,
+    force_jump: bool,
+    last_target: f32,
+}
+
+impl Default for TargetPitch {
+    fn default() -> Self {
+        Self {
+            estimate_log2: None,
+            applied_st: 0.0,
+            force_jump: true,
+            last_target: f32::NAN,
+        }
+    }
+}
+
+impl TargetPitch {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Smoothed speaker f0 estimate (Hz), if speech was heard.
+    pub fn estimate_hz(&self) -> Option<f32> {
+        self.estimate_log2.map(|v| 2.0_f32.powf(v))
+    }
+
+    /// Shift currently applied (semitones).
+    pub fn shift_semitones(&self) -> f32 {
+        self.applied_st
+    }
+
+    /// Desired shift for the current estimate and target (semitones).
+    pub fn desired_shift(&self, target_hz: f32) -> f32 {
+        let target = target_hz.clamp(TARGET_F0_MIN_HZ, TARGET_F0_MAX_HZ);
+        match self.estimate_log2 {
+            Some(est) => {
+                (12.0 * (target.log2() - est)).clamp(TARGET_MIN_SHIFT_ST, TARGET_MAX_SHIFT_ST)
+            }
+            None => 0.0,
+        }
+    }
+
+    /// Feeds the latest median voiced f0 and returns the automatic shift to
+    /// apply (semitones).
+    pub fn update(&mut self, median_f0: Option<f32>, elapsed_s: f32, target_hz: f32) -> f32 {
+        let target = target_hz.clamp(TARGET_F0_MIN_HZ, TARGET_F0_MAX_HZ);
+        if !self.last_target.is_finite() || (target - self.last_target).abs() > 0.01 {
+            self.last_target = target;
+            self.force_jump = true;
+        }
+        if let Some(f0) =
+            median_f0.filter(|f| f.is_finite() && (TARGET_F0_MIN_HZ..=TARGET_F0_MAX_HZ).contains(f))
+        {
+            let sample = f0.log2();
+            match self.estimate_log2 {
+                None => {
+                    self.estimate_log2 = Some(sample);
+                    self.force_jump = true;
+                }
+                Some(est) => {
+                    if (sample - est).abs() <= 0.55 {
+                        let alpha = 1.0 - (-elapsed_s.max(0.0) / TARGET_ADAPT_TAU_S).exp();
+                        let step = (alpha * (sample - est)).clamp(-0.05, 0.05);
+                        self.estimate_log2 = Some(est + step);
+                    }
+                }
+            }
+        }
+        let desired = self.desired_shift(target);
+        if self.force_jump {
+            self.applied_st = desired;
+            self.force_jump = false;
+        } else {
+            let max_step = TARGET_MAX_SHIFT_SLEW_ST_PER_S * elapsed_s.max(0.0);
+            self.applied_st += (desired - self.applied_st).clamp(-max_step, max_step);
+        }
+        self.applied_st
+    }
+}
+
 const MAX_GRAINS: usize = 16;
 const RECENT_F0: usize = 5;
-/// Hann window half-width in pitch periods. Slightly wider than 2 periods so
-/// even a one-octave downshift (synthesis spacing 2 periods) never lands both
-/// overlapping windows on their zero edge (no amplitude holes at the period
-/// boundaries).
+/// Nominal Hann window half-width in input periods before the synthesis-period
+/// scaling in [`grain_half`] (see there; it is clamped to at most one input
+/// period, which also guarantees the analysis mark lies in the past).
 const GRAIN_HALF_PERIODS: f32 = 1.25;
+
+/// Hann window half-width for a grain of input period `period` and pitch
+/// `ratio`: it follows the synthesis period `period / ratio` when shifting up
+/// (short grains keep the output harmonics away from the window nulls and do
+/// not smear speech across many output periods), clamped to at most one input
+/// period (so the analysis mark is always available in the past and lower
+/// shifts keep the classic 2-period window).
+#[inline]
+fn grain_half(period: f32, ratio: f32) -> f32 {
+    (period * GRAIN_HALF_PERIODS / ratio).clamp(period * 0.30, period)
+}
 
 #[derive(Clone, Copy, Debug, Default)]
 struct Grain {
@@ -84,6 +210,13 @@ pub struct F0Tracker {
     prefix: Vec<f32>,
     corr: Vec<f32>,
     f0: Option<f32>,
+    /// Last reliable smoothed f0, kept across unvoiced gaps so a re-onset
+    /// cannot jump an octave (used only for continuity checks).
+    reference: Option<f32>,
+    /// Candidate new pitch when raw estimates stay outside the continuity
+    /// window (re-latches after ~100 ms of consistent estimates).
+    pending_f0: f32,
+    pending_count: u8,
     recent: [f32; RECENT_F0],
     recent_len: usize,
     recent_next: usize,
@@ -100,7 +233,9 @@ impl F0Tracker {
         let win = ((fs_dec * 0.040).round() as usize)
             .min(ring_cap / 2)
             .max(64);
-        let lag_min = ((fs_dec / TRACK_MAX_F0_HZ).floor() as usize).max(2);
+        // Start the search a little above the very short lags where vocal
+        // tract ringing produces spurious autocorrelation ripples (max 450 Hz).
+        let lag_min = ((fs_dec / TRACK_MAX_F0_HZ).ceil() as usize).max(2) + 2;
         let lag_max = ((fs_dec / TRACK_MIN_F0_HZ).ceil() as usize).min(win - 8);
         let hop_len = ((fs_dec * 0.010).round() as usize).max(1);
         Self {
@@ -122,6 +257,9 @@ impl F0Tracker {
             prefix: vec![0.0; win + 1],
             corr: vec![0.0; lag_max + 2],
             f0: None,
+            reference: None,
+            pending_f0: 0.0,
+            pending_count: 0,
             recent: [0.0; RECENT_F0],
             recent_len: 0,
             recent_next: 0,
@@ -136,6 +274,9 @@ impl F0Tracker {
         self.acc_n = 0;
         self.hop_count = 0;
         self.f0 = None;
+        self.reference = None;
+        self.pending_f0 = 0.0;
+        self.pending_count = 0;
         self.recent_len = 0;
         self.recent_next = 0;
     }
@@ -187,10 +328,15 @@ impl F0Tracker {
             self.unvoiced();
             return;
         }
-        let lag_max = self.lag_max.min(win.saturating_sub(8));
-        let mut global_best = 0.0_f32;
-        let mut best_lag = 0usize;
-        for lag in self.lag_min..=lag_max {
+        let lag_max = self.lag_max.min(win.saturating_sub(8)).min(win - 2);
+        // YIN difference function d(lag) = sum (x[i] - x[i+lag])^2, evaluated
+        // for every lag 1..=lag_max and normalized by its cumulative mean
+        // (CMND). Taking the FIRST dip below the threshold avoids the
+        // octave-down errors of raw autocorrelation (the dip at the true
+        // period comes before the one at 2T, and a weak ripple at T/2 does
+        // not dip below the threshold).
+        let mut cum = 0.0_f32;
+        for lag in 1..=lag_max {
             let overlap = win - lag;
             let mut dot = 0.0_f32;
             for i in 0..overlap {
@@ -198,49 +344,88 @@ impl F0Tracker {
             }
             let e1 = self.prefix[overlap];
             let e2 = self.prefix[win] - self.prefix[lag];
-            let denom = (e1 * e2).sqrt();
-            let r = if denom > 1e-12 { dot / denom } else { 0.0 };
-            self.corr[lag] = r;
-            if r > global_best {
-                global_best = r;
-                best_lag = lag;
-            }
+            let diff = (e1 + e2 - 2.0 * dot).max(0.0);
+            self.corr[lag] = diff;
+            cum += diff;
         }
-        if global_best < VOICING_THRESHOLD {
+        if cum <= 1e-9 {
             self.unvoiced();
             return;
         }
-        // Prefer the shortest local maximum close to the global one, so a
-        // strong second autocorrelation peak (one octave down) is not chosen.
-        let threshold = 0.90 * global_best;
-        let mut chosen = best_lag;
-        for lag in (self.lag_min + 1)..lag_max {
-            let r = self.corr[lag];
-            if r >= threshold && r >= self.corr[lag - 1] && r >= self.corr[lag + 1] {
-                chosen = lag;
+        let mut running = 0.0_f32;
+        for lag in 1..=lag_max {
+            running += self.corr[lag];
+            // CMND = d(lag) / mean(d(1..=lag)) = d(lag) * lag / running.
+            self.corr[lag] = self.corr[lag] * lag as f32 / running.max(1e-12);
+        }
+        let mut chosen = None;
+        let mut lag = self.lag_min;
+        while lag <= lag_max {
+            if self.corr[lag] < YIN_THRESHOLD {
+                // Walk down to the local minimum of this dip.
+                while lag + 1 <= lag_max && self.corr[lag + 1] < self.corr[lag] {
+                    lag += 1;
+                }
+                chosen = Some(lag);
                 break;
             }
+            lag += 1;
         }
-        let r0 = self.corr[chosen];
-        let (rm, rp) = (self.corr[chosen - 1], self.corr[chosen + 1]);
-        let denom = rm - 2.0 * r0 + rp;
+        let Some(chosen) = chosen else {
+            self.unvoiced();
+            return;
+        };
+        // Parabolic interpolation around the minimum.
+        let (c0, c1, c2) = if chosen > 1 && chosen < lag_max {
+            (
+                self.corr[chosen - 1],
+                self.corr[chosen],
+                self.corr[chosen + 1],
+            )
+        } else {
+            (0.0, self.corr[chosen], 0.0)
+        };
+        let denom = c0 - 2.0 * c1 + c2;
         let delta = if denom.abs() > 1e-6 {
-            (0.5 * (rm - rp) / denom).clamp(-0.5, 0.5)
+            (0.5 * (c0 - c2) / denom).clamp(-0.5, 0.5)
         } else {
             0.0
         };
         let refined_lag = (chosen as f32 + delta).max(1.0);
         let f0_new =
             (self.fs_dec / refined_lag).clamp(TRACK_MIN_F0_HZ * 0.9, TRACK_MAX_F0_HZ * 1.1);
-        let smoothed = match self.f0 {
-            Some(prev) if (0.65..=1.55).contains(&(f0_new / prev)) => {
-                // Light exponential smoothing in log domain (tracks drift,
-                // rejects single-frame wobble).
-                (prev.ln() * 0.65 + f0_new.ln() * 0.35).exp()
+        let smoothed = match self.reference {
+            Some(prev) => {
+                let ratio = f0_new / prev;
+                if (0.72..=1.38).contains(&ratio) {
+                    self.pending_count = 0;
+                    (prev.ln() * 0.55 + f0_new.ln() * 0.45).exp()
+                } else {
+                    // Out of the continuity window: hold the current estimate
+                    // for short spikes (octave errors), but follow a sustained
+                    // new pitch (register change / another speaker) once the
+                    // same raw estimate repeats for ~100 ms.
+                    let consistent = self.pending_count > 0
+                        && (0.88..=1.14).contains(&(f0_new / self.pending_f0));
+                    if consistent {
+                        self.pending_count = self.pending_count.saturating_add(1);
+                    } else {
+                        self.pending_f0 = f0_new;
+                        self.pending_count = 1;
+                    }
+                    if self.pending_count >= 10 {
+                        self.pending_count = 0;
+                        f0_new
+                    } else {
+                        self.unvoiced();
+                        return;
+                    }
+                }
             }
-            _ => f0_new,
+            None => f0_new,
         };
         self.f0 = Some(smoothed);
+        self.reference = Some(smoothed);
         self.recent[self.recent_next] = smoothed;
         self.recent_next = (self.recent_next + 1) % RECENT_F0;
         self.recent_len = (self.recent_len + 1).min(RECENT_F0);
@@ -286,6 +471,12 @@ pub struct PitchShifter {
     sample_rate: f32,
     latency: usize,
     ring: Vec<f32>,
+    /// Causal boxcar-smoothed copy of `ring` (2.5 ms) used for pitch-mark
+    /// peak picking: it removes formant ringing so each pitch period has one
+    /// positive maximum, keeping the analysis marks phase-consistent.
+    smooth_ring: Vec<f32>,
+    smooth_sum: f32,
+    smooth_h: usize,
     ring_mask: usize,
     written: u64,
     tracker: F0Tracker,
@@ -307,11 +498,15 @@ impl PitchShifter {
         let span = (sr * 0.080).ceil() as usize + latency;
         let cap = span.next_power_of_two();
         let mix_coeff = 1.0 - (-1.0 / (sr * 0.006)).exp();
+        let smooth_h = ((sr * 0.0025).round() as usize).max(1);
         Self {
             window_ms,
             sample_rate: sr,
             latency,
             ring: vec![0.0; cap],
+            smooth_ring: vec![0.0; cap],
+            smooth_sum: 0.0,
+            smooth_h,
             ring_mask: cap - 1,
             written: 0,
             tracker: F0Tracker::new(sr),
@@ -326,6 +521,8 @@ impl PitchShifter {
 
     pub fn reset(&mut self) {
         self.ring.fill(0.0);
+        self.smooth_ring.fill(0.0);
+        self.smooth_sum = 0.0;
         self.written = 0;
         self.tracker.reset();
         self.grains = [Grain::default(); MAX_GRAINS];
@@ -374,7 +571,16 @@ impl PitchShifter {
     /// keeps working).
     pub fn process(&mut self, x: f32, ratio: f32) -> f32 {
         let n = self.written as i64;
-        self.ring[(self.written as usize) & self.ring_mask] = x;
+        let slot = (self.written as usize) & self.ring_mask;
+        self.ring[slot] = x;
+        // Update the causal boxcar-smoothed signal aligned with `ring`.
+        self.smooth_sum += x;
+        let h = self.smooth_h;
+        if n >= h as i64 {
+            let old_index = (n - h as i64) as usize & self.ring_mask;
+            self.smooth_sum -= self.ring[old_index];
+        }
+        self.smooth_ring[slot] = self.smooth_sum / h as f32;
         self.written += 1;
         self.tracker.process(x);
 
@@ -407,7 +613,7 @@ impl PitchShifter {
             )
         });
 
-        let half = period.unwrap_or(0.0) * GRAIN_HALF_PERIODS;
+        let half = grain_half(period.unwrap_or(0.0), ratio);
         if !voiced {
             self.scheduling = false;
         } else if !self.scheduling {
@@ -420,7 +626,7 @@ impl PitchShifter {
 
         if self.scheduling {
             let p = period.unwrap_or(0.0);
-            let half = p * GRAIN_HALF_PERIODS;
+            let half = grain_half(p, ratio);
             // Schedule every grain whose window start (center - half) is due.
             let mut guard = 0;
             while self.next_center - half as f64 <= n as f64 && guard < MAX_GRAINS {
@@ -428,17 +634,19 @@ impl PitchShifter {
                 let center = self.next_center;
                 let ti = p.max(2.0);
                 let target = center - latency as f64;
-                let lo = (target - 0.5 * ti as f64).floor() as i64;
-                let hi = ((target + 0.5 * ti as f64).floor() as i64).min(n);
-                // Pitch marks are positive peaks (one per period): using the
-                // absolute value would pick alternating positive/negative
-                // peaks when the target moves by about half a period, which
-                // flips the grain polarity and causes cancellation/roughness.
+                // Search the one period ending at the target time (strictly in
+                // the past, so no lookahead is needed): it contains exactly one
+                // dominant positive pitch peak. Pitch marks are positive peaks
+                // (one per period): using the absolute value could pick
+                // alternating positive/negative peaks and flip grain polarity,
+                // causing cancellation/roughness.
+                let lo = (target - ti as f64).floor() as i64;
+                let hi = (target.floor() as i64).min(n);
                 let mut best_i = hi.max(0);
                 let mut best_v = f32::NEG_INFINITY;
                 let mut idx = lo.max(0);
                 while idx <= hi {
-                    let v = self.read_at(idx);
+                    let v = self.smooth_ring[(idx as usize) & self.ring_mask];
                     if v > best_v {
                         best_v = v;
                         best_i = idx;
@@ -448,7 +656,7 @@ impl PitchShifter {
                 if let Some(slot) = self.grains.iter_mut().find(|g| !g.active) {
                     *slot = Grain {
                         center,
-                        half: ti * GRAIN_HALF_PERIODS,
+                        half,
                         analysis: best_i,
                         active: true,
                     };
@@ -653,6 +861,56 @@ mod tests {
             .fold(0.0_f32, f32::max);
         assert!(max_err < 1e-4, "unvoiced dry path error {max_err}");
         assert!(out.iter().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn target_pitch_matches_first_estimate_and_adapts_slowly_afterwards() {
+        let mut target = TargetPitch::new();
+        // First estimate (110 Hz speaker, 205 Hz Woman target): jump straight
+        // to the matching shift.
+        let first = target.update(Some(110.0), 0.01, 205.0);
+        let expected = 12.0_f32 * (205.0_f32 / 110.0).log2();
+        assert!((first - expected).abs() < 0.05, "{first} vs {expected}");
+        assert!((first - 10.76).abs() < 0.1);
+        // No estimate yet or invalid estimate: zero shift.
+        let mut empty = TargetPitch::new();
+        assert_eq!(empty.update(None, 0.01, 205.0), 0.0);
+        assert_eq!(empty.update(Some(10.0), 0.01, 205.0), 0.0);
+        // Later drift of the speaker is followed slowly and without jumps.
+        let mut prev = first;
+        for _ in 0..100 {
+            let shift = target.update(Some(120.0), 0.01, 205.0);
+            let step = (shift - prev).abs();
+            assert!(step <= TARGET_MAX_SHIFT_SLEW_ST_PER_S * 0.01 + 1e-4);
+            prev = shift;
+        }
+        assert!(prev < first, "a higher speaker needs less upward shift");
+        assert!(prev > first - 1.6, "adaptation must stay slow");
+        let est = target.estimate_hz().unwrap();
+        assert!(est > 110.0 && est < 120.0);
+        // Changing the target (preset switch) applies the new match promptly.
+        let switched = target.update(Some(120.0), 0.01, 400.0);
+        let est_after = target.estimate_hz().unwrap();
+        let desired = 12.0_f32 * (400.0_f32 / est_after).log2();
+        assert!((switched - desired).abs() < 0.05, "{switched} vs {desired}");
+    }
+
+    #[test]
+    fn target_pitch_ignores_octave_outliers_and_sanitizes_targets() {
+        let mut target = TargetPitch::new();
+        target.update(Some(110.0), 0.01, 205.0);
+        let est = target.estimate_hz().unwrap();
+        let shift = target.shift_semitones();
+        for _ in 0..20 {
+            target.update(Some(440.0), 0.01, 205.0);
+        }
+        assert_eq!(target.estimate_hz().unwrap(), est);
+        assert_eq!(target.shift_semitones(), shift);
+        // Out-of-range targets are clamped; invalid ones are dropped.
+        assert_eq!(sanitize_target_f0(Some(205.0)), Some(205.0));
+        assert_eq!(sanitize_target_f0(Some(0.0)), None);
+        assert_eq!(sanitize_target_f0(Some(f32::NAN)), None);
+        assert_eq!(sanitize_target_f0(None), None);
     }
 
     #[test]
