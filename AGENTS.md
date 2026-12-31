@@ -1,0 +1,85 @@
+# AGENTS.md — VoiceChanger
+
+Guidance for AI coding agents working in this repository. Read this before changing code, docs, or releases.
+
+## Project
+
+VoiceChanger is an open-source (MIT) Windows real-time voice changer: low-latency DSP voice effects plus an optional RVC v2 AI voice (ONNX Runtime + DirectML, with a VB-Cable virtual microphone). Repository: `https://github.com/CowJuice69/VoiceChanger` (owner `CowJuice69`, default branch `main`).
+
+Current version lives in the root `Cargo.toml` and `README.md` badge; releases are GitHub pre-releases named `v<version>`.
+
+## Stack and layout
+
+Rust workspace (edition 2024, toolchain pinned in `rust-toolchain.toml`: stable + clippy + rustfmt). `egui`/`eframe` desktop UI, `cpal` audio, `ort` (ONNX Runtime + DirectML) for neural inference.
+
+| Path | Role |
+| --- | --- |
+| `crates/vc-dsp` | Pure DSP: RMS gate with hysteresis, RNNoise suppression, formant/pitch shift, EQ, drive/robot, reverb, soft limiter. |
+| `crates/vc-presets` | `Preset`, `AppSettings`, built-in presets (11), JSON persistence, legacy `presets.json` migration. |
+| `crates/vc-audio` | Engine: cpal capture/playback, pipeline, `SharedAudio` atomics, WAV recording, mic test, `AudioEngine`, `RvcEngineOptions`. |
+| `crates/vc-cable` | VB-Cable detection / installer integration. |
+| `crates/vc-ort` | Thin ONNX Runtime wrapper with DirectML → CPU fallback (`OrtSession`). |
+| `crates/vc-neural` | Streaming worker thread, ring buffers, stats, fallback to DSP (also hosts the demo model). |
+| `crates/vc-rvc` | RVC pipeline: ContentVec, RMVPE, generator, FAISS reader (`faiss.rs`), Kaiser-sinc resampler, noise filter + level match (`dsp.rs`), streaming with context + SOLA + crossfade (`stream.rs`), base-model downloader. |
+| `crates/vc-app` | `voicechanger.exe`: `main.rs` (UI, tabs, settings, diagnostics, converter UI, hotkeys, tray), `ui_kit.rs`, `i18n.rs`, `tray.rs`, `converter.rs`, `updater.rs`. |
+| `tools/converter` | Sources shipped inside the optional converter pack: `convert_pth.py` + vendored RVC `infer/lib/infer_pack/*` (MIT). |
+| `tools/build_converter_pack.py` | Builds the ~212 MB converter pack zip (Python embeddable + torch CPU + numpy/scipy/onnx + converter sources). |
+| `docs/` | `TECHNICAL.md` (deep reference, phase roadmap, layouts, command cheat-sheet), `MODELS.md`, `releases/v<version>.md`, screenshots. |
+| `scripts/bump_version.py` | Version bump across Cargo files, docs, installer, converter pins, regenerates `THIRD_PARTY_LICENSES.md`. |
+| `installer/`, `packaging/` | Inno Setup script and winget manifests. |
+| `.github/workflows` | `ci.yml` (tests, clippy `-D warnings`, cargo-about check) and `release.yml` (build, installer test, publish release). |
+
+Runtime data lives in `%APPDATA%\VoiceChanger\` (`settings.json`, `presets.json`, `models\_base\`, `models\rvc\<id>\`, `converter\`, `recordings\`). Never overwrite or delete a user's data/settings during testing; use temp data dirs (`VOICECHANGER_DATA_DIR` where supported).
+
+## Build, test, lint
+
+Run from the repository root (PowerShell fine; git may print CRLF warnings — repo blobs are LF, `core.autocrlf=true`):
+
+```powershell
+cargo check --workspace --all-targets
+cargo test -p vc-dsp -p vc-presets -p vc-audio -p vc-cable -p vc-neural -p vc-rvc -p vc-app   # 129 tests + 3 ignored network tests (counts drift; verify)
+cargo clippy -p vc-dsp -p vc-presets -p vc-audio -p vc-cable -p vc-neural -p vc-rvc -p vc-app --all-targets -- -D warnings
+```
+
+- Ignored tests are network tests (downloads / GitHub releases API); they are expected to stay ignored by default.
+- After release builds, delete `target/` to keep the folder lean (it can be >10 GB). Do not commit `target/` or `dist/`.
+- A local `dist/` folder holds downloaded release assets (`VoiceChanger-<version>-windows-x64.exe`, `VoiceChanger-Setup-<version>.exe`) for updater testing; it is not part of the source.
+
+## Architecture facts to preserve
+
+- Audio flow: mic → DSP chain (gate → formant/pitch → EQ → drive/robot → reverb → gain) → optional RNNoise (48 kHz only) → optional neural stage → soft limiter → resampler/ring → output. `AudioEngine::start` degrades to DSP-only on neural failure and records `neural_warning`.
+- RVC pipeline (`RvcPipeline::convert_profiled`): resample to 16 kHz → optional noise filter (4th-order Butterworth HP 100 Hz + LP 7.6 kHz) → ContentVec 768 (50 fps) → optional FAISS retrieval (`k=8`, weights `1/d²`, `index_rate` blend) → unvoiced protection (`protect` < 0.5 blends unvoiced frames back toward the original ContentVec feature) → ×2 frames to 100 fps → RMVPE f0 → transpose → generator ONNX (`phone, phone_lengths, pitch, pitchf, ds, rnd` → `audio`) → resample back → RMS level matching (`rms_mix_rate`).
+- `StreamProcessor` (quality mode): 300 ms left context, 20–40 ms lookahead/overlap, up to 10 ms SOLA search, correlation-aware fade; silent windows bypass inference (`is_silent_window`). Warm-up runs in `spawn_rvc_stream`.
+- `RvcStreamControl` holds lock-free live handles read by the worker every chunk: `transpose`, `index_rate`, `protect`, `rms_mix`, `noise_filter`. UI sliders apply live; if the engine is still loading the AI voice, they call `restart_engine_if_running()`.
+- Supported models: RVC v2 **with f0**, 40 or 48 kHz only, `content_dim = 768` (generator input signature above). Converter rejects v1, no-f0 ("nono"), 32 kHz and other layouts with clear messages.
+- Converter (`.pth`/`.pt`/`.ckpt` → ONNX): `convert_pth.py` loads in float32 (`is_half=False`), keeps every generator weight (only training-only `enc_q` is absent), calls `remove_weight_norm()` (bit-identical weights), exports fp32 ONNX opset 16 with `do_constant_folding=False`. No quantization/pruning/fp16. See `docs/TECHNICAL.md` § "Converter fidelity (audited 2026-12-31)".
+- Converter classification lives in `converter_file_kind()` (`crates/vc-app/src/main.rs`): `.pth`/`.pt`/`.ckpt` → convert, `.onnx` → install directly, `.safetensors` → specific error, everything else refused. Drag & drop uses the same set.
+- Noise controls in the AI tab: RNNoise checkbox, **Noise filter** (`rvc_noise_filter`), **NOISE GATE** slider (shared `params.gate_threshold_db` with hysteresis; live readout `Input now: -xx dBFS (peak)` + `GATE CLOSED`), **LEVEL MATCHING** (`rvc_level_match` strength 0..1; `rms_mix_rate = 1 − strength`), **INDEX RETRIEVAL** (`rvc_index_rate`) and **PROTECT (UNVOICED SOUNDS)** (`rvc_protect`, 0..0.5, 0.5 = off; shown only with an index). `protect_weight` lives in `crates/vc-rvc/src/faiss.rs`.
+- Built-in presets order: `Natural, High, Deep, Chipmunk, Monster, Radio, Robot, Cave, Megaphone, Baby, Woman`. The first eight fill the global hotkey slots `Ctrl+Alt+1…8` — append new built-ins after them, never insert before. PT names (`Agudo`, `Grave`, `Monstro`, `Rádio`, `Robô`, `Caverna`, `Megafone`, `Bebê`, `Mulher`, `Chipmunk`, `Natural`) map in both directions in `Lang::preset_name`; `load_presets` calls `merge_new_builtins` so older `presets.json` files gain new built-ins once (without duplicating localized names and without touching files where a built-in was deleted).
+
+## UI, language and documentation rules
+
+- **Every user-facing string must be added in English and Brazilian Portuguese** with `lt!`/`lf!` (`crates/vc-app/src/i18n.rs`); English is the default, PT is toggled in the footer. Preset display names go through `Lang::preset_name`. Repository docs, comments, commit messages and code identifiers are in English.
+- **Headless testing only:** never launch the GUI, never use window/focus automation (`SetForegroundWindow`, clicks, topmost, etc.) in tests or scripts. Verify UI via `cargo test`, headless probes/examples, or (only if unavoidable) temporary `egui_kittest` snapshot tests that are removed afterwards together with the temporary dev-dependency (restore `Cargo.lock`).
+- No new runtime dependencies unless truly necessary; adding any changes `Cargo.lock`, `THIRD_PARTY_NOTICES.md` and `THIRD_PARTY_LICENSES.md` (CI checks cargo-about output). Keep runtime-crate/license counts in docs in sync.
+- Docs must stay in sync with behaviour: `README.md` (features, AI steps, FAQ, test count), `docs/TECHNICAL.md` (status line / phase, bullets, layouts, test counts, roadmap, known limitations), `docs/MODELS.md` (model formats, `rvc.json`, troubleshooting), `CHANGELOG.md`, and `docs/releases/v<version>.md`. Be honest about what was verified (metric/unit tests vs human listening; no real `.index` on disk for Egirl; synthetic index checks).
+- Phase history and design rationale live in `docs/TECHNICAL.md`; read the relevant section before changing RVC/DSP/converter code.
+
+## Verification tips
+
+- `vc-rvc` examples: `convert_wav` (offline `.pth`-less ONNX conversion check: `--generator`, `--shared`, `--input`, `--output`, `--transpose`, `--index-rate`, `--protect`, `--rms-mix`, `--noise-filter`, `--sample-rate`, `--hop`, `--backend auto|directml|ort-cpu`); `probe` example in `vc-audio` takes `--rvc <model_dir> <shared_dir> [transpose] [chunk_ms] [index_rate] [rms_mix_rate] [noise_filter] [protect]`.
+- Weight packs / test audio generation can use Windows `System.Speech` (TTS to WAV); scratch files belong under `%TEMP%\opencode`, never inside the repo.
+- DirectML results can vary slightly run-to-run (tiny floating-point differences); use the CPU backend (`--backend cpu` / `ORT`) when comparing outputs bit-for-bit. A synthetic FAISS index must be 768-dimensional to load (`dim != 768` indexes are ignored by auto-detection).
+- Base model pins live in `crates/vc-rvc/src/download.rs`; converter pack pins (`PACK_FILE_NAME`, `PACK_URL`, `PACK_SIZE = 212_250_761`, `PACK_SHA256`) in `crates/vc-app/src/converter.rs`. The release workflow reuses the newest converter pack asset renamed to the new version.
+
+## Releases (strict process)
+
+Never move or delete an existing tag, and never replace assets under an already-published version. Every change that ships to users gets a **new version + new tag + new release**.
+
+1. Update docs for the new version: `CHANGELOG.md`, `README.md`/`docs/TECHNICAL.md` as needed, and create `docs/releases/v<version>.md` using placeholders `{{VERSION}}`, `{{EXE_SIZE}}`, `{{EXE_SHA256}}`, `{{SETUP_SIZE}}`, `{{SETUP_SHA256}}` (the workflow validates/substitutes them). Mention the converter pack line (212,250,761 bytes, SHA-256 `a255d2d376baf1bd4bedc6eeaa22f1bda36907904d3fd0e2c41f74b7ebc1ea13`) if assets are listed.
+2. Run `python scripts/bump_version.py <version> --dry-run`, then without `--dry-run`. It updates `Cargo.toml`/`Cargo.lock`, README badge, `about.hbs`, `THIRD_PARTY_NOTICES.md`, `docs/TECHNICAL.md`, `installer/VoiceChanger.iss`, converter pack references and regenerates `THIRD_PARTY_LICENSES.md` (needs `cargo-about` and cached crates). Commit the bump together with the feature/docs commit or as the feature commit before dispatch (the release workflow itself runs the bump on the runner).
+3. Commit, push `main`, wait for the `CI` workflow to pass (`tests`, clippy, license check).
+4. Dispatch `release.yml` via GitHub REST: `POST /repos/CowJuice69/VoiceChanger/actions/workflows/release.yml/dispatches` with `{"ref":"main","inputs":{"version":"<version>","dry_run":"true"}}`, wait for success; then dispatch again with `"dry_run":"false"`. Auth token can be read via `("protocol=https`nhost=github.com`n`n" | git credential fill)` (password line). Headers: `Authorization: Bearer <token>`, `Accept: application/vnd.github+json`, `X-GitHub-Api-Version: 2022-11-28`, a `User-Agent`.
+5. The real run tests, clippy, builds the portable exe and Inno Setup installer, runs the silent install/uninstall test, uploads all assets to a prerelease, commits `Release v<version>` and creates tag `v<version>`. Verify via the releases API (id, assets, sizes, SHA-256 digests, no leftover `{{PLACEHOLDER}}`), then `git pull --ff-only`, download the exe/setup into `dist/`, verify SHA-256, remove `target/`, and clean temp scratch.
+
+PowerShell on this machine has no `tar` on PATH and no `curl.exe` alias by default — use `Invoke-RestMethod`/`Invoke-WebRequest`/`System.Net.Http.HttpClient`, and Python's `zipfile`/`tarfile` when needed.
