@@ -131,7 +131,9 @@ fn main() {
 
     let neural_ms = match (&info.neural_name, engine.neural_stats()) {
         (Some(name), Some(stats)) if !stats.is_fallback() => {
-            let ms = info.neural_latency_ms.unwrap_or(0.0);
+            let ms = stats
+                .latency_ms()
+                .unwrap_or_else(|| info.neural_latency_ms.unwrap_or(0.0));
             let backend = info.neural_backend.as_deref().unwrap_or("neural");
             println!("Neural  : {name} [{backend}] (bloco/folga: {ms:.2} ms)");
             ms
@@ -159,16 +161,18 @@ fn main() {
         let cb = shared.latency_ms();
         let in_dev = shared.input_device_latency_ms();
         let out_dev = shared.output_device_latency_ms();
-        let inference_ms = engine
-            .neural_stats()
-            .filter(|stats| !stats.is_fallback())
+        let stats = engine.neural_stats().filter(|stats| !stats.is_fallback());
+        let live_neural_ms = stats
+            .and_then(|stats| stats.latency_ms())
+            .unwrap_or(neural_ms);
+        let inference_ms = stats
             .and_then(|stats| stats.avg_inference_ms())
             .unwrap_or(0.0);
         if let Some(cb_ms) = cb {
             callbacks.push(cb_ms);
             let total = cb_ms
                 + dsp_ms
-                + neural_ms
+                + live_neural_ms
                 + inference_ms
                 + in_dev.unwrap_or(0.0)
                 + out_dev.unwrap_or(0.0);

@@ -20,16 +20,20 @@
 //! written to the user's models folder on startup; it is a tiny synthetic frame
 //! filter meant to exercise this path, not a voice conversion model.
 
+pub mod cushion;
+
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use ndarray::Array2;
-use ringbuf::traits::{Consumer, Producer, Split};
+use ringbuf::traits::{Consumer, Observer, Producer, Split};
 use ringbuf::{HeapCons, HeapProd, HeapRb};
+
+pub use cushion::{CushionController, CushionReason, CushionUpdate};
 use serde::{Deserialize, Serialize};
 use tract::prelude::*;
 
@@ -52,6 +56,9 @@ const FALLBACK_UNDERRUN: u8 = 3;
 /// Number of frames each ring buffer can hold between the audio callback and
 /// the neural worker.
 const RING_FRAMES: usize = 4;
+/// Length of the crossfade used when the adaptive cushion removes or inserts
+/// audio (ms).
+const CUSHION_FADE_MS: u32 = 5;
 
 /// Error raised while loading a neural model or running the neural worker.
 #[derive(Debug, Clone)]
@@ -395,6 +402,11 @@ pub struct NeuralStats {
     fallback: AtomicBool,
     fallback_code: AtomicU8,
     error: Mutex<Option<String>>,
+    /// Current neural-stage latency estimate (frame + applied cushion +
+    /// extra), as f32 bits; updated by the worker/callback, read by the UI.
+    latency_ms_bits: AtomicU32,
+    /// Cushion currently applied in the output ring, as f32 bits.
+    cushion_ms_bits: AtomicU32,
 }
 
 impl NeuralStats {
@@ -414,6 +426,25 @@ impl NeuralStats {
     /// audio (startup buffering is not counted).
     pub fn underrun_samples(&self) -> u64 {
         self.underrun_samples.load(Ordering::Relaxed)
+    }
+
+    /// Live neural-stage latency estimate (frame + current cushion + extra)
+    /// in milliseconds, or `None` if the stream never published one.
+    pub fn latency_ms(&self) -> Option<f32> {
+        let bits = self.latency_ms_bits.load(Ordering::Relaxed);
+        (bits != 0).then(|| f32::from_bits(bits))
+    }
+
+    /// Cushion currently applied in the output ring, in milliseconds.
+    pub fn cushion_ms(&self) -> f32 {
+        f32::from_bits(self.cushion_ms_bits.load(Ordering::Relaxed))
+    }
+
+    fn publish_latency(&self, latency_ms: f32, cushion_ms: f32) {
+        self.latency_ms_bits
+            .store(latency_ms.to_bits(), Ordering::Relaxed);
+        self.cushion_ms_bits
+            .store(cushion_ms.to_bits(), Ordering::Relaxed);
     }
 
     /// True once the neural stage fell back to the DSP output.
@@ -480,7 +511,8 @@ pub struct NeuralStream {
     stats: Arc<NeuralStats>,
     stop: Arc<AtomicBool>,
     worker: Option<std::thread::JoinHandle<()>>,
-    /// Extra latency added by the output cushion before the first real frame.
+    /// Estimated initial latency added by the output cushion before the first
+    /// real frame, in milliseconds (reported before adaptive changes start).
     prefill_ms: f32,
     /// Fixed latency added by the streaming stage itself beyond frame + prefill
     /// (e.g. the RVC overlap-add lookahead), in milliseconds.
@@ -491,6 +523,21 @@ pub struct NeuralStream {
     bad_streak: u32,
     /// Output samples missing while the pipeline is still starting.
     startup_underrun_samples: u64,
+    /// True when the adaptive cushion is active (spawned with a prefill
+    /// cushion). The worker lowers/raises `cushion_target`; the callback
+    /// follows it by skipping audio or inserting faded silence.
+    adaptive_cushion: bool,
+    /// Target cushion in samples, written by the worker thread.
+    cushion_target: Arc<AtomicU32>,
+    /// Cushion currently applied in the output ring (callback-owned, samples).
+    /// Logical fill maintained by the callback: lowered by skipped audio,
+    /// raised by inserted silence, and raised by the duration of any underrun
+    /// (the gap the dropout adds to the stream) so the latency stays truthful.
+    cushion_samples: usize,
+    /// Preallocated scratch for crossfading skipped samples (callback-owned).
+    fade_buf: Vec<f32>,
+    /// Samples still to fade in after an inserted silence (callback-owned).
+    fade_in_pending: usize,
 }
 
 impl NeuralStream {
@@ -596,7 +643,11 @@ impl NeuralStream {
         F: FnMut(&mut [f32], &NeuralStats) -> Result<(), NeuralError> + Send + 'static,
     {
         let frame_samples = manifest.frame_samples;
+        let frame_ms = frame_samples as f32 * 1000.0 / engine_rate.max(1) as f32;
         let prefill_ms = prefill_samples as f32 * 1000.0 / engine_rate.max(1) as f32;
+        let adaptive_cushion = prefill_samples > 0;
+        let cushion_target = Arc::new(AtomicU32::new(prefill_samples as u32));
+        let worker_target = Arc::clone(&cushion_target);
         let capacity = frame_samples * RING_FRAMES;
 
         let input_ring = HeapRb::<f32>::new(capacity);
@@ -605,6 +656,7 @@ impl NeuralStream {
         let (mut to_audio, from_worker) = output_ring.split();
 
         let stats = Arc::new(NeuralStats::default());
+        stats.publish_latency(frame_ms + prefill_ms, prefill_ms);
         let stop = Arc::new(AtomicBool::new(false));
         let worker_stats = stats.clone();
         let worker_stop = stop.clone();
@@ -615,6 +667,9 @@ impl NeuralStream {
                 let mut frame = vec![0.0_f32; frame_samples];
                 let prefill = vec![0.0_f32; prefill_samples];
                 let mut first_output = true;
+                let mut controller = CushionController::with_start(prefill_ms.round() as u32);
+                let mut last_underrun = 0u64;
+                let mut stored_target = prefill_samples as u32;
                 while !worker_stop.load(Ordering::Relaxed) {
                     // Gather one full frame from the audio callback.
                     let mut filled = 0;
@@ -631,7 +686,27 @@ impl NeuralStream {
                     let start = Instant::now();
                     match worker_body(&mut frame, &worker_stats) {
                         Ok(()) => {
-                            worker_stats.record_inference(start.elapsed().as_micros() as u64);
+                            let elapsed = start.elapsed();
+                            worker_stats.record_inference(elapsed.as_micros() as u64);
+                            if adaptive_cushion {
+                                // Adaptive cushion: feed the real inference time
+                                // and whether the callback reported an underrun
+                                // since the previous frame.
+                                let underrun_total = worker_stats.underrun_samples();
+                                let underrun = underrun_total > last_underrun;
+                                last_underrun = underrun_total;
+                                let update = controller.observe(
+                                    elapsed.as_secs_f32() * 1000.0,
+                                    underrun,
+                                    frame_ms,
+                                );
+                                let target =
+                                    (engine_rate as u64 * update.cushion_ms as u64 / 1000) as u32;
+                                if target != stored_target {
+                                    stored_target = target;
+                                    worker_target.store(target, Ordering::Relaxed);
+                                }
+                            }
                             if first_output && !prefill.is_empty() {
                                 // Safety cushion: silence played before the first
                                 // real frame, so later inference jitter does not
@@ -684,6 +759,15 @@ impl NeuralStream {
             started_output: false,
             bad_streak: 0,
             startup_underrun_samples: 0,
+            adaptive_cushion,
+            cushion_target,
+            cushion_samples: prefill_samples,
+            fade_buf: vec![
+                0.0;
+                ((engine_rate as usize * CUSHION_FADE_MS as usize / 1000).max(1))
+                    .min(frame_samples.max(1))
+            ],
+            fade_in_pending: 0,
         })
     }
 
@@ -706,12 +790,111 @@ impl NeuralStream {
     /// as the RVC overlap-add lookahead).
     pub fn set_extra_latency_ms(&mut self, ms: f32) {
         self.extra_latency_ms = ms.max(0.0);
+        self.publish_latency();
     }
 
-    /// Estimated latency added by the neural stage (frame collection + cushion
-    /// + fixed extras), in ms.
+    fn publish_latency(&self) {
+        let frame_ms = self.manifest.latency_ms_at(self.engine_rate);
+        let cushion_ms = self.cushion_samples as f32 * 1000.0 / self.engine_rate.max(1) as f32;
+        self.stats
+            .publish_latency(frame_ms + cushion_ms + self.extra_latency_ms, cushion_ms);
+    }
+
+    /// Estimated latency added by the neural stage (frame collection + the
+    /// cushion currently applied + fixed extras), in ms. Follows the adaptive
+    /// cushion live.
     pub fn latency_ms(&self) -> f32 {
-        self.manifest.latency_ms_at(self.engine_rate) + self.prefill_ms + self.extra_latency_ms
+        self.stats.latency_ms().unwrap_or(
+            self.manifest.latency_ms_at(self.engine_rate) + self.prefill_ms + self.extra_latency_ms,
+        )
+    }
+
+    /// Raises the cushion by popping less audio than the block and filling
+    /// the end with silence (faded out/in) so the ring keeps the difference.
+    /// Returns true when the block was filled by this path.
+    fn insert_cushion_silence(&mut self, block: &mut [f32]) -> bool {
+        let n = block.len();
+        if n < 2 {
+            return false;
+        }
+        let target = self.cushion_target.load(Ordering::Relaxed) as usize;
+        if target <= self.cushion_samples {
+            return false;
+        }
+        // Only adjust on a healthy ring so an underrun is never made worse.
+        if self.from_worker.occupied_len() < n {
+            return false;
+        }
+        let wanted = target - self.cushion_samples;
+        let fade = self.fade_buf.len().min(n / 2).max(1);
+        let add = wanted.min(n - fade);
+        if add == 0 {
+            return false;
+        }
+        let take = n - add;
+        let got = self.from_worker.pop_slice(&mut block[..take]);
+        if got < take {
+            block[got..take].fill(0.0);
+            if self.started_output {
+                self.stats
+                    .underrun_samples
+                    .fetch_add((take - got) as u64, Ordering::Relaxed);
+            }
+        }
+        // Fade in the audio that follows any previous inserted silence.
+        let fin = self.fade_in_pending.min(take);
+        for (i, sample) in block[..fin].iter_mut().enumerate() {
+            let w = (std::f32::consts::FRAC_PI_2 * (i as f32 + 0.5) / fin as f32).sin();
+            *sample *= w;
+        }
+        self.fade_in_pending -= fin;
+        // Fade out the end of this audio before the inserted silence.
+        let start = take - fade;
+        for (i, sample) in block[start..take].iter_mut().enumerate() {
+            let w = (std::f32::consts::FRAC_PI_2 * (i as f32 + 0.5) / fade as f32).cos();
+            *sample *= w;
+        }
+        block[take..].fill(0.0);
+        self.fade_in_pending = self.fade_in_pending.max(fade);
+        self.cushion_samples += add;
+        self.publish_latency();
+        true
+    }
+
+    /// Pops `block.len()` samples, first skipping up to `wanted_skip` samples
+    /// (lowering the cushion) with a short crossfade between the audio that
+    /// would have played and the audio after the skipped part.
+    fn pop_with_cushion_skip(&mut self, block: &mut [f32], wanted_skip: usize) -> usize {
+        let n = block.len();
+        let available = self.from_worker.occupied_len();
+        let skip = wanted_skip.min(available.saturating_sub(n));
+        if skip == 0 {
+            return self.from_worker.pop_slice(block);
+        }
+        let fade = self.fade_buf.len().min(n).min(skip);
+        let old = self.from_worker.pop_slice(&mut self.fade_buf[..fade]);
+        debug_assert_eq!(old, fade);
+        self.from_worker.skip(skip - fade);
+        let popped = self.from_worker.pop_slice(block);
+        for i in 0..fade.min(popped) {
+            let w = 0.5 - 0.5 * (std::f32::consts::PI * (i as f32 + 0.5) / fade as f32).cos();
+            block[i] = self.fade_buf[i] * (1.0 - w) + block[i] * w;
+        }
+        self.cushion_samples = self.cushion_samples.saturating_sub(skip);
+        self.publish_latency();
+        popped
+    }
+
+    fn apply_fade_in(&mut self, block: &mut [f32]) {
+        let f = self.fade_in_pending.min(block.len());
+        if f == 0 {
+            return;
+        }
+        for (i, sample) in block[..f].iter_mut().enumerate() {
+            let w = (std::f32::consts::FRAC_PI_2 * (i as f32 + 0.5) / f as f32).sin();
+            *sample *= w;
+        }
+        self.fade_in_pending -= f;
     }
 
     /// Audio-callback processing. Pushes the DSP-processed block into the
@@ -734,18 +917,49 @@ impl NeuralStream {
             return;
         }
 
+        if self.adaptive_cushion {
+            let target = self.cushion_target.load(Ordering::Relaxed) as usize;
+            if target > self.cushion_samples && self.insert_cushion_silence(block) {
+                self.started_output = true;
+                self.bad_streak = 0;
+                return;
+            }
+            if target < self.cushion_samples {
+                let skip = self.cushion_samples - target;
+                let popped = self.pop_with_cushion_skip(block, skip);
+                return self.finish_block(block, popped);
+            }
+            let popped = self.from_worker.pop_slice(block);
+            return self.finish_block(block, popped);
+        }
         let popped = self.from_worker.pop_slice(block);
-        if popped == block.len() {
+        self.finish_block(block, popped)
+    }
+
+    fn finish_block(&mut self, block: &mut [f32], popped: usize) {
+        let n = block.len();
+        if popped == n {
             self.started_output = true;
             self.bad_streak = 0;
+            if self.adaptive_cushion {
+                self.apply_fade_in(block);
+            }
             return;
         }
 
-        let missing = block.len() - popped;
+        let missing = n - popped;
         if self.started_output {
             self.stats
                 .underrun_samples
                 .fetch_add(missing as u64, Ordering::Relaxed);
+            if self.adaptive_cushion {
+                // The missing samples played as silence extend the stream:
+                // the real cushion grows by the same amount (the worker's
+                // catch-up delivery restores the ring), so bookkeeping and the
+                // latency shown follow the real buffer.
+                self.cushion_samples += missing;
+                self.publish_latency();
+            }
             self.bad_streak += 1;
             if self.bad_streak >= 8 {
                 self.stats.set_fallback(FALLBACK_UNDERRUN);
@@ -759,6 +973,9 @@ impl NeuralStream {
             }
         }
         block[popped..].fill(0.0);
+        if self.adaptive_cushion {
+            self.apply_fade_in(block);
+        }
     }
 }
 
@@ -1148,6 +1365,87 @@ mod tests {
             block, original,
             "após fallback o bloco deve ficar com o DSP"
         );
+    }
+
+    #[test]
+    fn adaptive_cushion_removes_and_adds_audio_without_clicks() {
+        let rate = 48_000u32;
+        let frame = rate as usize * 100 / 1000;
+        let prefill = rate as usize * 80 / 1000;
+        let mut stream = NeuralStream::spawn_processor_with_prefill(
+            "pass-through".to_string(),
+            "test".to_string(),
+            rate,
+            frame,
+            prefill,
+            |_frame, _stats| Ok(()),
+        )
+        .unwrap();
+        // Frame (100 ms) + initial cushion (80 ms).
+        assert!((stream.latency_ms() - 180.0).abs() < 0.1);
+        assert!((stream.stats().cushion_ms() - 80.0).abs() < 0.1);
+
+        let block_n = 240usize; // 5 ms callbacks
+        let freq = 173.0_f32;
+        let mut input_index = 0usize;
+        let mut output = Vec::new();
+        let mut tick = |stream: &mut NeuralStream, output: &mut Vec<f32>, ticks: usize| {
+            for _ in 0..ticks {
+                let mut block: Vec<f32> = (0..block_n)
+                    .map(|k| {
+                        let i = input_index + k;
+                        0.5 * (std::f32::consts::TAU * freq * i as f32 / rate as f32).sin()
+                    })
+                    .collect();
+                input_index += block_n;
+                stream.process_block(&mut block);
+                output.extend_from_slice(&block);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+
+        // Startup + settle at the initial 80 ms cushion.
+        tick(&mut stream, &mut output, 80);
+        assert!(!stream.stats().is_fallback());
+        assert_eq!(stream.stats().underrun_samples(), 0);
+        // Lower the cushion by 30 ms (80 -> 50 ms): callback skips audio with a
+        // crossfade. 30 ms = 1440 samples.
+        stream.cushion_target.store(
+            (prefill - rate as usize * 30 / 1000) as u32,
+            Ordering::Relaxed,
+        );
+        tick(&mut stream, &mut output, 20);
+        assert!(
+            (stream.latency_ms() - 150.0).abs() < 1.0,
+            "latency {}",
+            stream.latency_ms()
+        );
+        assert!((stream.stats().cushion_ms() - 50.0).abs() < 1.0);
+        // Raise the cushion by 20 ms (50 -> 70 ms): callback inserts faded
+        // silence at the block ends (max half a callback per call).
+        let target_up = (prefill - rate as usize * 10 / 1000) as u32;
+        stream.cushion_target.store(target_up, Ordering::Relaxed);
+        tick(&mut stream, &mut output, 60);
+        assert!(
+            (stream.latency_ms() - 170.0).abs() < 1.0,
+            "latency {}",
+            stream.latency_ms()
+        );
+        assert!((stream.stats().cushion_ms() - 70.0).abs() < 1.0);
+
+        assert_eq!(output.len(), input_index, "output length must match input");
+        assert_eq!(stream.stats().underrun_samples(), 0);
+        // No click: the largest sample-to-sample step stays near the sine's
+        // own slope (~0.011 per sample), far from a hard cut (up to 0.5).
+        let max_step = output
+            .windows(2)
+            .map(|pair| (pair[1] - pair[0]).abs())
+            .fold(0.0_f32, f32::max);
+        assert!(
+            max_step < 0.05,
+            "largest step after cushion changes: {max_step}"
+        );
+        drop(stream);
     }
 
     #[test]

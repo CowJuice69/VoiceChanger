@@ -4623,7 +4623,11 @@ impl VoiceChangerApp {
             .as_ref()
             .and_then(|engine| match engine.neural_stats() {
                 Some(stats) if !stats.is_fallback() => Some((
-                    engine.info.neural_latency_ms.unwrap_or(0.0),
+                    // Live neural latency: follows the adaptive cushion applied
+                    // in the output ring, not the initial 80 ms snapshot.
+                    stats
+                        .latency_ms()
+                        .unwrap_or_else(|| engine.info.neural_latency_ms.unwrap_or(0.0)),
                     stats.avg_inference_ms().unwrap_or(0.0),
                 )),
                 _ => None,

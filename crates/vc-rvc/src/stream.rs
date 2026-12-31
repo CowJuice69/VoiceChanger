@@ -53,6 +53,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
 use vc_neural::{NeuralError, NeuralStats, NeuralStream};
 use vc_ort::Backend;
@@ -458,21 +459,58 @@ pub fn spawn_rvc_stream(
         .map_err(|err| RvcError::new(format!("RVC pipeline warm-up failed: {err}")))?;
 
     let mut processor = StreamProcessor::new(plan);
+    // Recent real inference time (ms). Silent windows are paced to roughly
+    // this duration: a fast bypass followed by a slower real conversion (or
+    // the reverse) shifts the output-ring fill by the difference, which would
+    // drain a lowered adaptive cushion at every pause. Silent frames are still
+    // not converted (no hiss, no GPU work); the first one is converted and its
+    // output discarded only when no inference time is known yet.
+    let mut recent_inference_ms: f32 = 0.0;
     let processor = move |frame: &mut [f32], _stats: &NeuralStats| -> Result<(), NeuralError> {
         let transpose = f32::from_bits(worker_transpose.load(Ordering::Relaxed));
         pipeline.set_index_rate(f32::from_bits(worker_index_rate.load(Ordering::Relaxed)));
         pipeline.set_protect(f32::from_bits(worker_protect.load(Ordering::Relaxed)));
         pipeline.set_rms_mix_rate(f32::from_bits(worker_rms_mix.load(Ordering::Relaxed)));
         pipeline.set_noise_filter(worker_noise_filter.load(Ordering::Relaxed));
+        let call_start = Instant::now();
         processor
             .process(frame, |window| {
-                if is_silent_window(window) {
+                let silent = is_silent_window(window);
+                if silent && recent_inference_ms > 0.0 {
                     // Silent window: bypass ContentVec/RMVPE/generator so the
-                    // pauses stay silent and skip the inference cost.
+                    // pauses stay silent, but keep the worker cadence near the
+                    // recent inference time (the worker would wait for the
+                    // next frame anyway).
+                    pipeline.reset_level_match();
+                    let target = Duration::from_secs_f32(recent_inference_ms / 1000.0);
+                    let spent = call_start.elapsed();
+                    if target > spent {
+                        std::thread::sleep(target - spent);
+                    }
+                    return Ok(vec![0.0_f32; window.len()]);
+                }
+                if silent {
+                    // No inference time measured yet: convert this silent
+                    // window for real once, discard the output and learn the
+                    // model timing so the cadence matches later speech.
+                    let start = Instant::now();
+                    let _ = pipeline.convert(window, engine_rate, transpose)?;
+                    recent_inference_ms = (start.elapsed().as_secs_f32() * 1000.0).max(0.25);
                     pipeline.reset_level_match();
                     return Ok(vec![0.0_f32; window.len()]);
                 }
-                pipeline.convert(window, engine_rate, transpose)
+                let start = Instant::now();
+                let out = pipeline.convert(window, engine_rate, transpose)?;
+                let ms = start.elapsed().as_secs_f32() * 1000.0;
+                // Smooth estimate for pacing silent frames: it tracks a real
+                // change on a slow/fast machine, but a single slow spike does
+                // not drag the pacing (and the controller window) up with it.
+                recent_inference_ms = if recent_inference_ms <= 0.0 {
+                    ms
+                } else {
+                    recent_inference_ms * 0.85 + ms * 0.15
+                };
+                Ok(out)
             })
             .map_err(|err| NeuralError(err.to_string()))
     };
