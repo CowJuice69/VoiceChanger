@@ -3,8 +3,13 @@
 //! This crate is pure DSP: it has no OS or audio-backend dependencies, so it
 //! can be unit-tested offline with synthetic signals.
 //!
-//! Chain: noise gate -> independent formant warper -> delay-line pitch shifter
-//! -> 3-band EQ -> drive/robot -> reverb -> output gain.
+//! Chain: noise gate -> independent formant warper -> pitch-tracked TD-PSOLA
+//! pitch shifter (with a light streaming YIN f0 tracker and optional
+//! target-f0 adaptation) -> 3-band EQ -> drive/robot -> reverb -> output gain.
+//!
+//! The chain can also be split at the gate: [`DspChain::process_gate`] runs
+//! before an active AI voice and [`DspChain::process_after_gate`] runs the
+//! effects after it (effects-only mode and the AI fallback path).
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -22,7 +27,10 @@ pub use pitch::{
     F0Tracker, PITCH_SHIFTER_LATENCY_MS, PitchShifter, TargetPitch, sanitize_target_f0,
 };
 
-/// Window used by the delay-line pitch shifter, in milliseconds.
+/// Default analysis-window hint (ms) passed to [`PitchShifter::new`]. The
+/// tracked TD-PSOLA shifter keeps a fixed latency of
+/// [`PITCH_SHIFTER_LATENCY_MS`] while active; this value is only the legacy
+/// window parameter clamped by the constructor (`5..=100` ms).
 pub const DEFAULT_PITCH_WINDOW_MS: f32 = 20.0;
 
 /// Parameters for one block of processing.
@@ -408,7 +416,9 @@ impl DspChain {
         let p = p.clamped();
         // Target-f0 presets (Woman, Baby, custom) adapt the pitch shift to the
         // speaker's tracked median f0; the manual Pitch slider is an offset.
-        // The very first estimate applies at once, later drift glides slowly.
+        // The first estimate is locked only after a short agreement and then
+        // applied at once; later drift, and a re-latch to a new speaker, glide
+        // at the bounded rate.
         let effective_pitch = match p.target_f0 {
             Some(target_hz) => {
                 let elapsed_s = block.len() as f32 / self.sample_rate;
