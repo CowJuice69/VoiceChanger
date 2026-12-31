@@ -115,7 +115,7 @@ impl AutoPitch {
     ///   [`MAX_SHIFT_SLEW_ST_PER_S`]; only the very first estimate jumps to its
     ///   value so a stream starts at the right pitch.
     pub fn update(&mut self, f0_frames: &[f32], frame_period_s: f32) {
-        if f0_frames.is_empty() || !(frame_period_s > 0.0) {
+        if f0_frames.is_empty() || !frame_period_s.is_finite() || frame_period_s <= 0.0 {
             return;
         }
         let mut voiced: Vec<f32> = f0_frames

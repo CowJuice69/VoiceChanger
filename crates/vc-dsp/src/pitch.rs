@@ -353,17 +353,17 @@ impl F0Tracker {
             return;
         }
         let mut running = 0.0_f32;
-        for lag in 1..=lag_max {
-            running += self.corr[lag];
+        for (lag, value) in self.corr.iter_mut().enumerate().take(lag_max + 1).skip(1) {
+            running += *value;
             // CMND = d(lag) / mean(d(1..=lag)) = d(lag) * lag / running.
-            self.corr[lag] = self.corr[lag] * lag as f32 / running.max(1e-12);
+            *value = *value * lag as f32 / running.max(1e-12);
         }
         let mut chosen = None;
         let mut lag = self.lag_min;
         while lag <= lag_max {
             if self.corr[lag] < YIN_THRESHOLD {
                 // Walk down to the local minimum of this dip.
-                while lag + 1 <= lag_max && self.corr[lag + 1] < self.corr[lag] {
+                while lag < lag_max && self.corr[lag + 1] < self.corr[lag] {
                     lag += 1;
                 }
                 chosen = Some(lag);

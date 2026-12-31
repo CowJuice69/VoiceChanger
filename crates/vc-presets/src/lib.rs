@@ -266,7 +266,7 @@ fn legacy_woman() -> Preset {
 /// the name in English or Portuguese), so any user edit is preserved. The
 /// stored display name (e.g. `Bebê`, `Mulher`) is kept. Returns `true` when
 /// the list changed.
-pub fn migrate_target_f0_builtins(list: &mut Vec<Preset>) -> bool {
+pub fn migrate_target_f0_builtins(list: &mut [Preset]) -> bool {
     let builtins = Preset::builtin();
     let mut changed = false;
     for preset in list.iter_mut() {
