@@ -138,14 +138,14 @@ impl Preset {
                 name: "High".to_string(),
                 pitch_semitones: 4.0,
                 formant_semitones: 3.0,
-                gain_db: -1.7,
+                gain_db: 0.5,
                 ..Preset::default()
             },
             Preset {
                 name: "Deep".to_string(),
                 pitch_semitones: -4.0,
                 formant_semitones: -3.0,
-                gain_db: 1.4,
+                gain_db: 1.0,
                 ..Preset::default()
             },
             Preset {
@@ -153,7 +153,7 @@ impl Preset {
                 pitch_semitones: 7.0,
                 formant_semitones: 7.0,
                 gate_threshold_db: -45.0,
-                gain_db: -3.4,
+                gain_db: 0.5,
                 ..Preset::default()
             },
             Preset {
@@ -162,7 +162,7 @@ impl Preset {
                 formant_semitones: -7.0,
                 gate_threshold_db: -45.0,
                 reverb_mix: 0.15,
-                gain_db: 2.3,
+                gain_db: 0.5,
                 ..Preset::default()
             },
             Preset {
@@ -218,21 +218,18 @@ impl Preset {
             Preset {
                 name: "Baby".to_string(),
                 pitch_semitones: 0.0,
-                formant_semitones: 5.5,
+                formant_semitones: 5.0,
                 gate_threshold_db: -45.0,
-                gain_db: -2.6,
-                target_f0: Some(300.0),
+                gain_db: 1.0,
+                target_f0: Some(310.0),
                 ..Preset::default()
             },
             Preset {
                 name: "Woman".to_string(),
                 pitch_semitones: 0.0,
-                formant_semitones: 2.5,
+                formant_semitones: 2.8,
                 gate_threshold_db: -50.0,
-                eq_low_db: -1.0,
-                eq_mid_db: 0.5,
-                eq_high_db: 0.5,
-                gain_db: -1.5,
+                gain_db: 1.0,
                 target_f0: Some(200.0),
                 ..Preset::default()
             },

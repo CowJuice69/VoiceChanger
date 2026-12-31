@@ -427,6 +427,13 @@ impl F0Tracker {
                 while lag < lag_max && self.corr[lag + 1] < self.corr[lag] {
                     lag += 1;
                 }
+                // A strong upper formant (as in /i/) splits the dip into
+                // ripples: take the deepest one next to the first.
+                for near in lag + 1..=(lag + lag / 8 + 1).min(lag_max) {
+                    if self.corr[near] < self.corr[lag] {
+                        lag = near;
+                    }
+                }
                 chosen = Some(lag);
                 break;
             }
@@ -536,6 +543,9 @@ const VOICING_HOLD_S: f32 = 0.30;
 const LOW_BAND_SHARE: f32 = 0.12;
 /// Energy (mean square) below which nothing is treated as voice.
 const VOICING_MIN_ENERGY: f32 = 0.000_02;
+/// Weight of the low-band level against waveform similarity (0..=1) when the
+/// next pitch mark is chosen.
+const MARK_LEVEL_WEIGHT: f32 = 0.25;
 /// Range of the formant ratio (one octave each way).
 const MIN_FORMANT_RATIO: f32 = 0.5;
 const MAX_FORMANT_RATIO: f32 = 2.0;
@@ -562,6 +572,8 @@ pub struct PitchShifter {
     tracker: F0Tracker,
     grains: [Grain; MAX_GRAINS],
     next_center: f64,
+    /// Last pitch mark, while the voice has not been interrupted.
+    last_mark: Option<f64>,
     active: bool,
     voiced: bool,
     energy_env: f32,
@@ -594,6 +606,7 @@ impl PitchShifter {
             tracker: F0Tracker::new(sr),
             grains: [Grain::default(); MAX_GRAINS],
             next_center: 0.0,
+            last_mark: None,
             active: false,
             voiced: false,
             energy_env: 0.0,
@@ -614,6 +627,7 @@ impl PitchShifter {
         self.tracker.reset();
         self.grains = [Grain::default(); MAX_GRAINS];
         self.next_center = 0.0;
+        self.last_mark = None;
         self.active = false;
         self.voiced = false;
         self.energy_env = 0.0;
@@ -714,6 +728,62 @@ impl PitchShifter {
         }
         // Undo the delay of the causal boxcar.
         best as f64 - (self.smooth_h as f64 - 1.0) * 0.5
+    }
+
+    /// Next pitch mark: the position in the period that ends at `target` whose
+    /// surroundings look most like those of the `last` mark. Peaks alone move
+    /// between the ripples of a vowel, which makes the output rough; a small
+    /// weight on the low-band level keeps the marks from drifting off the
+    /// pulses.
+    fn follow_mark(&self, last: f64, target: f64, period: f64) -> f64 {
+        const COARSE: i64 = 8;
+        const FINE: i64 = 2;
+        let delay = ((self.smooth_h - 1) / 2) as i64;
+        let last = last.round() as i64;
+        let hi = target.floor() as i64;
+        let lo = (target - period).ceil() as i64;
+        let span = (period * 0.5) as i64;
+        let score = |ring: &[f32], shift: i64, candidate: i64, step: i64| -> f32 {
+            let (mut dot, mut a2, mut b2) = (0.0_f32, 1e-9_f32, 1e-9_f32);
+            let mut k = -span;
+            while k <= span {
+                let a = ring[((last + shift + k).max(0) as usize) & self.ring_mask];
+                let b = ring[((candidate + shift + k).max(0) as usize) & self.ring_mask];
+                dot += a * b;
+                a2 += a * a;
+                b2 += b * b;
+                k += step;
+            }
+            dot / (a2 * b2).sqrt()
+        };
+        let mut peak = 1e-6_f32;
+        let mut index = lo;
+        while index <= hi {
+            peak = peak.max(self.smooth_at(index + delay));
+            index += COARSE;
+        }
+        let mut best = hi;
+        let mut best_score = f32::NEG_INFINITY;
+        let mut index = lo;
+        while index <= hi {
+            let level = (self.smooth_at(index + delay) / peak).clamp(-1.0, 1.0);
+            let value = score(&self.smooth_ring, delay, index, COARSE) + MARK_LEVEL_WEIGHT * level;
+            if value > best_score {
+                best_score = value;
+                best = index;
+            }
+            index += COARSE;
+        }
+        let around = best;
+        best_score = f32::NEG_INFINITY;
+        for index in (around - COARSE)..=(around + COARSE) {
+            let value = score(&self.ring, 0, index, FINE);
+            if value > best_score {
+                best_score = value;
+                best = index;
+            }
+        }
+        best as f64
     }
 
     /// Pitch shift only (formants stay in place).
@@ -851,8 +921,14 @@ impl PitchShifter {
                 // Newest mark whose warped grain never reads the future.
                 let reach = f64::from(half) * f64::from((warp - 1.0).max(0.0));
                 let latest = ((center - reach).floor() as i64 - 3).min(n);
-                self.find_mark(target, period, latest)
+                let mark = match self.last_mark {
+                    Some(last) => self.follow_mark(last, target, period),
+                    None => self.find_mark(target, period, latest),
+                };
+                self.last_mark = Some(mark);
+                mark
             } else {
+                self.last_mark = None;
                 target
             };
             if let Some(slot) = self.grains.iter_mut().find(|grain| !grain.active) {
