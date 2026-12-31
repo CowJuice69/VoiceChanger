@@ -908,6 +908,233 @@ pub fn primary_button(ui: &mut Ui, label: &str, running: bool, enabled: bool) ->
     }
 }
 
+// ----- aligned rows ---------------------------------------------------------
+
+/// Horizontal gap between the columns of an aligned row.
+pub const ROW_GAP: f32 = 12.0;
+/// Width of the right-aligned value column.
+pub const ROW_VALUE_W: f32 = 74.0;
+/// Fixed height of a standard aligned slider row (label, rail and value pill
+/// all share the row's centre y).
+pub const ROW_H: f32 = 32.0;
+/// Fixed height of the row that holds the processing block selector.
+pub const ROW_H_BLOCK: f32 = 40.0;
+const ROW_LABEL_MIN: f32 = 210.0;
+const ROW_LABEL_MAX: f32 = 240.0;
+
+/// Column widths of the shared label / control / value row grid.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RowColumns {
+    pub label: f32,
+    pub control: f32,
+    pub value: f32,
+}
+
+/// Rects of one aligned row: the whole row and its three column rects.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RowRects {
+    pub row: Rect,
+    pub label: Rect,
+    pub control: Rect,
+    pub value: Rect,
+}
+
+/// Computes the shared row grid for the available `total` width so every row
+/// keeps the same column x positions and widths in both languages.
+pub fn row_columns(total: f32) -> RowColumns {
+    let label = (total * 0.38)
+        .clamp(ROW_LABEL_MIN, ROW_LABEL_MAX)
+        .min(total * 0.5);
+    let value = ROW_VALUE_W.min(total * 0.2);
+    let control = (total - label - value - ROW_GAP * 2.0).max(40.0);
+    RowColumns {
+        label,
+        control,
+        value,
+    }
+}
+
+/// Computes the aligned row rects for a row of `height` placed at the top of
+/// `available`. All three columns have the same height and centre y, and the
+/// column x positions depend only on `available`, never on the row's content.
+pub fn row_rects(available: Rect, height: f32) -> RowRects {
+    let cols = row_columns(available.width());
+    let top = available.top();
+    let row = Rect::from_min_size(available.min, vec2(available.width(), height));
+    let label = Rect::from_min_size(available.min, vec2(cols.label, height));
+    let control = Rect::from_min_size(
+        pos2(label.right() + ROW_GAP, top),
+        vec2(cols.control, height),
+    );
+    let value = Rect::from_min_size(
+        pos2(control.right() + ROW_GAP, top),
+        vec2(cols.value, height),
+    );
+    RowRects {
+        row,
+        label,
+        control,
+        value,
+    }
+}
+
+/// Plain left-aligned label used in the label column of an aligned row.
+pub fn row_label(ui: &mut Ui, text: &str) -> Response {
+    ui.add(
+        egui::Label::new(RichText::new(text).font(regular(12.5)).color(TEXT_SOFT))
+            .selectable(false)
+            .wrap_mode(egui::TextWrapMode::Extend),
+    )
+}
+
+/// Shared implementation of an aligned row: allocates a fixed-height row and
+/// lays out separate child UIs for the label, control and value columns at the
+/// prepended rects, so all three are centred on the same y and the columns keep
+/// the same x positions and widths in every row.
+fn column_row<R>(
+    ui: &mut Ui,
+    height: f32,
+    add_label: impl FnOnce(&mut Ui),
+    add_control: impl FnOnce(&mut Ui, f32) -> R,
+    add_value: impl FnOnce(&mut Ui),
+) -> R {
+    let width = ui.available_width();
+    let (row_rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+    let rects = row_rects(row_rect, height);
+
+    let mut label_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rects.label)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    add_label(&mut label_ui);
+
+    let control_w = rects.control.width();
+    let mut control_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rects.control)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    control_ui.spacing_mut().slider_width = control_w;
+    let out = add_control(&mut control_ui, control_w);
+
+    let mut value_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rects.value)
+            .layout(egui::Layout::right_to_left(egui::Align::Center)),
+    );
+    add_value(&mut value_ui);
+
+    out
+}
+
+/// One row in the shared three-column grid at the standard [`ROW_H`] height:
+/// label column, control column (receives its width) and a right-aligned value
+/// column.
+pub fn three_column_row<R>(
+    ui: &mut Ui,
+    add_label: impl FnOnce(&mut Ui),
+    add_control: impl FnOnce(&mut Ui, f32) -> R,
+    add_value: impl FnOnce(&mut Ui),
+) -> R {
+    column_row(ui, ROW_H, add_label, add_control, add_value)
+}
+
+/// Like [`three_column_row`], with a custom fixed row height (e.g.
+/// [`ROW_H_BLOCK`] for the taller processing block selector).
+pub fn three_column_row_sized<R>(
+    ui: &mut Ui,
+    height: f32,
+    add_label: impl FnOnce(&mut Ui),
+    add_control: impl FnOnce(&mut Ui, f32) -> R,
+    add_value: impl FnOnce(&mut Ui),
+) -> R {
+    column_row(ui, height, add_label, add_control, add_value)
+}
+
+/// Shared slider row: label column, slider column and a right-aligned value
+/// pill, with identical column positions and one centre y in every row.
+pub fn slider_row(
+    ui: &mut Ui,
+    label: &str,
+    value: &str,
+    add_slider: impl FnOnce(&mut Ui, f32) -> Response,
+) -> Response {
+    three_column_row(
+        ui,
+        |ui| {
+            row_label(ui, label);
+        },
+        add_slider,
+        |ui| {
+            value_pill(ui, value);
+        },
+    )
+}
+
+/// Full-width collapsible section header with a muted summary on the right
+/// (e.g. the current processing block size).
+pub fn collapsible_header(ui: &mut Ui, title: &str, summary: &str, open: bool) -> Response {
+    let width = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, 38.0), Sense::click());
+    let hovered = resp.hovered();
+    let painter = ui.painter();
+    let bg = if hovered {
+        Color32::from_rgb(21, 27, 34)
+    } else {
+        TAB_BG
+    };
+    let border = if hovered { LINE_STRONG } else { LINE };
+    painter.rect(
+        rect,
+        CornerRadius::same(11),
+        bg,
+        Stroke::new(1.0, border),
+        StrokeKind::Inside,
+    );
+    let cy = rect.center().y;
+    let cx = rect.left() + 15.0;
+    let stroke = Stroke::new(2.0, Color32::from_rgb(139, 152, 165));
+    if open {
+        painter.add(egui::Shape::line(
+            vec![
+                pos2(cx - 4.0, cy - 1.8),
+                pos2(cx, cy + 2.2),
+                pos2(cx + 4.0, cy - 1.8),
+            ],
+            stroke,
+        ));
+    } else {
+        painter.add(egui::Shape::line(
+            vec![
+                pos2(cx - 1.8, cy - 4.0),
+                pos2(cx + 2.2, cy),
+                pos2(cx - 1.8, cy + 4.0),
+            ],
+            stroke,
+        ));
+    }
+    let title_color = if hovered { TEXT } else { TEXT_SOFT };
+    let title_galley = painter.layout_no_wrap(title.to_owned(), semibold(13.0), title_color);
+    painter.galley(
+        pos2(rect.left() + 28.0, cy - title_galley.size().y / 2.0),
+        title_galley,
+        title_color,
+    );
+    if !summary.is_empty() {
+        let summary_galley = painter.layout_no_wrap(summary.to_owned(), regular(12.0), MUTED);
+        painter.galley(
+            pos2(
+                rect.right() - 14.0 - summary_galley.size().x,
+                cy - summary_galley.size().y / 2.0,
+            ),
+            summary_galley,
+            MUTED,
+        );
+    }
+    resp.on_hover_cursor(CursorIcon::PointingHand)
+}
+
 // ----- footer ---------------------------------------------------------------
 
 /// Collapsible "Avançado e diagnóstico" toggle row.
@@ -1057,4 +1284,52 @@ pub fn hint_text(ui: &mut Ui, text: &str) {
             .selectable(false)
             .wrap_mode(egui::TextWrapMode::Wrap),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn aligned_rows_share_center_y_and_column_x() {
+        for width in [540.0_f32, 566.0, 786.0] {
+            let left = 57.0;
+            let rows = [
+                row_rects(
+                    Rect::from_min_size(pos2(left, 100.0), vec2(width, ROW_H)),
+                    ROW_H,
+                ),
+                row_rects(
+                    Rect::from_min_size(pos2(left, 140.0), vec2(width, ROW_H)),
+                    ROW_H,
+                ),
+                row_rects(
+                    Rect::from_min_size(pos2(left, 180.0), vec2(width, ROW_H_BLOCK)),
+                    ROW_H_BLOCK,
+                ),
+            ];
+            for row in rows {
+                // Label, control and value all sit on the row's centre line.
+                let center_y = row.row.center().y;
+                assert!((row.label.center().y - center_y).abs() < 1e-4);
+                assert!((row.control.center().y - center_y).abs() < 1e-4);
+                assert!((row.value.center().y - center_y).abs() < 1e-4);
+                assert!((row.label.center().y - row.control.center().y).abs() < 1e-4);
+                assert!((row.control.center().y - row.value.center().y).abs() < 1e-4);
+                // Columns are separated by the shared gap and stay inside the row.
+                assert!((row.label.right() + ROW_GAP - row.control.left()).abs() < 1e-4);
+                assert!((row.control.right() + ROW_GAP - row.value.left()).abs() < 1e-4);
+                assert!(row.value.right() <= row.row.right() + 1e-4);
+            }
+            // Every row (slider or block selector) has the same column x and width.
+            for row in &rows[1..] {
+                assert!((row.label.left() - rows[0].label.left()).abs() < 1e-4);
+                assert!((row.label.width() - rows[0].label.width()).abs() < 1e-4);
+                assert!((row.control.left() - rows[0].control.left()).abs() < 1e-4);
+                assert!((row.control.width() - rows[0].control.width()).abs() < 1e-4);
+                assert!((row.value.left() - rows[0].value.left()).abs() < 1e-4);
+                assert!((row.value.width() - rows[0].value.width()).abs() < 1e-4);
+            }
+        }
+    }
 }

@@ -590,6 +590,9 @@ struct VoiceChangerApp {
     block_menu_open: bool,
     /// Whether the "Advanced & diagnostics" footer section is expanded.
     advanced_open: bool,
+    /// Whether the "Advanced voice settings" section of the AI tab is expanded
+    /// (UI state only; not saved in settings).
+    ai_advanced_open: bool,
     /// UI language (English by default; Brazilian Portuguese optional).
     lang: Lang,
     base_ready: bool,
@@ -819,6 +822,7 @@ impl VoiceChangerApp {
             voice_menu_open: false,
             block_menu_open: false,
             advanced_open: false,
+            ai_advanced_open: false,
             lang,
             base_ready,
             base_check_rx,
@@ -3085,109 +3089,78 @@ impl VoiceChangerApp {
 
         ui_kit::divider(ui);
 
-        // Aligned headers: Pitch (with value) | Processing block.
-        let total_w = ui.available_width();
-        let gap = 24.0;
-        let col1_w = ((total_w - gap) * 0.49).floor();
-        let col2_w = total_w - gap - col1_w;
-        let current_ms = self.rvc_chunk_ms.unwrap_or(vc_rvc::DEFAULT_CHUNK_MS);
+        // ---- Main controls: pitch and noise suppression on the shared row grid ----
         let mut transpose_changed = false;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = gap;
-            ui.allocate_ui_with_layout(
-                egui::vec2(col1_w, 0.0),
-                egui::Layout::left_to_right(egui::Align::Center),
-                |ui| {
-                    ui.set_width(col1_w);
-                    ui_kit::micro_label(ui, lt!(l, "PITCH (TRANSPOSE)", "TOM (TRANSPOSE)"));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let value = format!("{:.0} st", self.rvc_transpose);
-                        ui_kit::value_pill(ui, &value);
-                    });
-                },
+        // The pitch scale ticks belong to the pitch row: allocate them directly
+        // under the row (no default item spacing) so the rail stays centred in
+        // the fixed-height row and the label and value pill align with the rail.
+        let spacing_y = ui.spacing().item_spacing.y;
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let pitch_resp = ui_kit::slider_row(
+            ui,
+            lt!(l, "Pitch", "Tom"),
+            &format!("{:.0} st", self.rvc_transpose),
+            |ui, _width| {
+                // Lighter rail and a green-ring handle (like the mockup). The
+                // slider sits centred in the fixed-height row, so the label and
+                // the value pill share the rail's centre line.
+                let visuals = ui.visuals_mut();
+                let ring = egui::Stroke::new(3.0, egui::Color32::from_rgb(43, 199, 118));
+                visuals.widgets.inactive.bg_fill = egui::Color32::from_rgb(45, 54, 66);
+                visuals.widgets.inactive.fg_stroke = ring;
+                visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(52, 63, 77);
+                visuals.widgets.hovered.fg_stroke = egui::Stroke::new(3.0, ui_kit::ACCENT);
+                visuals.widgets.active.bg_fill = egui::Color32::from_rgb(52, 63, 77);
+                visuals.widgets.active.fg_stroke = egui::Stroke::new(3.0, ui_kit::ACCENT);
+                ui.add(
+                    egui::Slider::new(&mut self.rvc_transpose, -12.0..=12.0)
+                        .show_value(false)
+                        .step_by(1.0),
+                )
+                .on_hover_text(lt!(
+                    l,
+                    "Pitch transposition in semitones (RVC f0_up_key). Applies from the next block without reloading the models.",
+                    "Transposição de tom em semitons (f0_up_key do RVC). Aplica-se a partir do próximo bloco sem recarregar os modelos."
+                ))
+            },
+        );
+        if pitch_resp.changed() {
+            transpose_changed = true;
+        }
+        // Slider scale below the rail: -12 / 0 / +12 aligned with the slider column.
+        {
+            let (ticks, _) = ui
+                .allocate_exact_size(egui::vec2(ui.available_width(), 13.0), egui::Sense::hover());
+            let cols = ui_kit::row_columns(ticks.width());
+            let slider_left = ticks.left() + cols.label + ui_kit::ROW_GAP;
+            let slider_right = slider_left + cols.control;
+            let cy = ticks.center().y;
+            let p = ui.painter();
+            let col = ui_kit::MUTED;
+            let font = ui_kit::regular(10.5);
+            p.text(
+                egui::pos2(slider_left, cy),
+                egui::Align2::LEFT_CENTER,
+                "−12",
+                font.clone(),
+                col,
             );
-            ui.allocate_ui_with_layout(
-                egui::vec2(col2_w, 0.0),
-                egui::Layout::left_to_right(egui::Align::Center),
-                |ui| {
-                    ui.set_width(col2_w);
-                    ui_kit::micro_label(
-                        ui,
-                        lt!(l, "PROCESSING BLOCK", "BLOCO DE PROCESSAMENTO"),
-                    );
-                },
+            p.text(
+                egui::pos2(slider_left + cols.control / 2.0, cy),
+                egui::Align2::CENTER_CENTER,
+                "0",
+                font.clone(),
+                col,
             );
-        });
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = gap;
-            ui.allocate_ui_with_layout(
-                egui::vec2(col1_w, 0.0),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    ui.set_width(col1_w);
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    ui.spacing_mut().slider_width = col1_w - 8.0;
-                    // Lighter rail and a green-ring handle (like the mockup).
-                    ui.scope(|ui| {
-                        let visuals = ui.visuals_mut();
-                        let ring = egui::Stroke::new(3.0, egui::Color32::from_rgb(43, 199, 118));
-                        visuals.widgets.inactive.bg_fill = egui::Color32::from_rgb(45, 54, 66);
-                        visuals.widgets.inactive.fg_stroke = ring;
-                        visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(52, 63, 77);
-                        visuals.widgets.hovered.fg_stroke =
-                            egui::Stroke::new(3.0, ui_kit::ACCENT);
-                        visuals.widgets.active.bg_fill = egui::Color32::from_rgb(52, 63, 77);
-                        visuals.widgets.active.fg_stroke =
-                            egui::Stroke::new(3.0, ui_kit::ACCENT);
-                        let slider = egui::Slider::new(&mut self.rvc_transpose, -12.0..=12.0)
-                            .show_value(false)
-                            .step_by(1.0);
-                        if ui.add(slider).changed() {
-                            transpose_changed = true;
-                        }
-                    });
-                    // Slider scale: -12 / 0 / +12.
-                    let (row, _) =
-                        ui.allocate_exact_size(egui::vec2(col1_w, 13.0), egui::Sense::hover());
-                    let p = ui.painter();
-                    let col = ui_kit::MUTED;
-                    let font = ui_kit::regular(10.5);
-                    p.text(
-                        egui::pos2(row.left(), row.center().y),
-                        egui::Align2::LEFT_CENTER,
-                        "−12",
-                        font.clone(),
-                        col,
-                    );
-                    p.text(
-                        egui::pos2(row.center().x, row.center().y),
-                        egui::Align2::CENTER_CENTER,
-                        "0",
-                        font.clone(),
-                        col,
-                    );
-                    p.text(
-                        egui::pos2(row.right(), row.center().y),
-                        egui::Align2::RIGHT_CENTER,
-                        "+12",
-                        font,
-                        col,
-                    );
-                },
+            p.text(
+                egui::pos2(slider_right, cy),
+                egui::Align2::RIGHT_CENTER,
+                "+12",
+                font,
+                col,
             );
-            ui.allocate_ui_with_layout(
-                egui::vec2(col2_w, 0.0),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    ui.set_width(col2_w);
-                    let label = block_label(l, current_ms);
-                    if ui_kit::select_field(ui, col2_w, &label, self.block_menu_open).clicked() {
-                        self.block_menu_open = !self.block_menu_open;
-                        self.voice_menu_open = false;
-                    }
-                },
-            );
-        });
+        }
+        ui.spacing_mut().item_spacing.y = spacing_y;
         if transpose_changed {
             self.mark_dirty();
             // Live transposition: the RVC worker reads the new value on its next
@@ -3200,346 +3173,43 @@ impl VoiceChangerApp {
                 self.restart_engine_if_running();
             }
         }
-        if self.block_menu_open {
-            ui.add_space(6.0);
-            ui_kit::soft_panel().show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                let mut chosen: Option<u32> = None;
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-                    for option in [100u32, 150, 200, 250, 300, 400, 500, 750, 1000] {
-                        if ui_kit::chip_button(ui, &block_label(l, option), option == current_ms)
-                            .clicked()
-                        {
-                            chosen = Some(option);
-                        }
-                    }
-                });
-                if let Some(ms) = chosen {
-                    self.rvc_chunk_ms = Some(ms);
-                    self.block_menu_open = false;
-                    self.mark_dirty();
-                    if self.is_engine_active() {
-                        self.restart_engine_if_running();
-                    }
-                }
-            });
-        }
 
-        // Hint + "Minimum latency" button.
-        ui.add_space(4.0);
-        let mut minimal_clicked = false;
-        ui.horizontal(|ui| {
-            let total = ui.available_width();
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let ghost = ui_kit::ghost_button(ui, lt!(l, "Minimum latency", "Latência mínima"));
-                let hint_w = (total - ghost.rect.width() - 18.0).max(160.0);
-                ui.allocate_ui_with_layout(
-                    egui::vec2(hint_w, 0.0),
-                    egui::Layout::left_to_right(egui::Align::Center),
-                    |ui| {
-                        ui.set_width(hint_w);
-                        let (ic, _) =
-                            ui.allocate_exact_size(egui::vec2(15.0, 18.0), egui::Sense::hover());
-                        let c = ic.center();
-                        let p = ui.painter();
-                        let info_col = egui::Color32::from_rgb(125, 139, 153);
-                        p.circle_stroke(c, 6.5, egui::Stroke::new(1.5, info_col));
-                        p.line_segment(
-                            [egui::pos2(c.x, c.y - 1.2), egui::pos2(c.x, c.y + 3.4)],
-                            egui::Stroke::new(1.6, info_col),
-                        );
-                        p.circle_filled(egui::pos2(c.x, c.y - 3.8), 1.1, info_col);
-                        ui.add_space(1.0);
-                        let mut job = egui::text::LayoutJob::default();
-                        job.wrap.max_width = (hint_w - 24.0).max(80.0);
-                        let strong = ui_kit::fmt(
-                            ui_kit::semibold(12.0),
-                            egui::Color32::from_rgb(207, 216, 225),
-                        );
-                        let plain = ui_kit::fmt(ui_kit::regular(12.0), ui_kit::TEXT_2);
-                        if l.is_pt() {
-                            job.append("Contexto + SOLA: ", 0.0, strong);
-                            job.append(
-                                "blocos de 150 ms ou mais enxergam até 300 ms do áudio anterior e alinham a fase antes do crossfade.",
-                                0.0,
-                                plain,
-                            );
-                        } else {
-                            job.append("Context + SOLA: ", 0.0, strong);
-                            job.append(
-                                "blocks of 150 ms or more see up to 300 ms of previous audio and align the phase before the crossfade.",
-                                0.0,
-                                plain,
-                            );
-                        }
-                        ui.add(
-                            egui::Label::new(job)
-                                .selectable(false)
-                                .wrap_mode(egui::TextWrapMode::Wrap),
-                        );
-                    },
-                );
-                if ghost.clicked() {
-                    minimal_clicked = true;
-                }
-            });
-        });
-        if minimal_clicked {
-            self.rvc_chunk_ms = Some(100);
-            if let Some(index) = self.presets.iter().position(|p| p.name == "Natural") {
-                self.params = self.presets[index].to_dsp();
-                self.selected_preset = Some(index);
-            } else {
-                self.params = DspParams::default();
-                self.selected_preset = None;
-            }
-            self.shared.params.store(&self.params);
-            self.mark_dirty();
-            self.rvc_notice = Some(
-                lt!(
-                    l,
-                    "Minimum latency mode enabled: 100 ms block (turbo, no context) and neutral effects.",
-                    "Modo latência mínima ativado: bloco de 100 ms (turbo, sem contexto) e efeitos neutros."
-                )
-                .to_string(),
-            );
-            if self.is_engine_active() {
-                self.restart_engine_if_running();
-            }
-        }
-        ui.add_space(4.0);
+        ui.add_space(6.0);
         let mut noise_suppression = self.noise_suppression;
-        if ui
-            .checkbox(
-                &mut noise_suppression,
-                lt!(
+        ui_kit::three_column_row(
+            ui,
+            |ui| {
+                ui.checkbox(
+                    &mut noise_suppression,
+                    lt!(l, "Noise suppression", "Supressão de ruído"),
+                )
+                .on_hover_text(lt!(
                     l,
-                    "Noise suppression (RNNoise) — cuts background noise before the AI voice",
-                    "Supressão de ruído (RNNoise) — corta o ruído de fundo antes da voz IA"
-                ),
-            )
-            .on_hover_text(lt!(
-                l,
-                "Runs RNNoise (48 kHz) on the microphone signal right before the AI voice, so room and fan noise are not converted by the model. Bypassed at other capture sample rates.",
-                "Aplica RNNoise (48 kHz) ao sinal do microfone antes da voz IA, para que o ruído da sala/ventoinha não seja convertido pelo modelo. Ignorado noutras taxas de captura."
-            ))
-            .changed()
-        {
+                    "Runs RNNoise (48 kHz) on the microphone signal right before the AI voice, so room and fan noise are not converted by the model. Bypassed at other capture sample rates.",
+                    "Aplica RNNoise (48 kHz) ao sinal do microfone antes da voz IA, para que o ruído da sala/ventoinha não seja convertido pelo modelo. Ignorado noutras taxas de captura."
+                ));
+            },
+            |ui, _width| {
+                ui_kit::hint_text(
+                    ui,
+                    lt!(
+                        l,
+                        "cuts background noise before the AI voice",
+                        "corta o ruído de fundo antes da voz IA"
+                    ),
+                );
+            },
+            |_ui| {},
+        );
+        if noise_suppression != self.noise_suppression {
             self.noise_suppression = noise_suppression;
             self.shared
                 .noise_suppression
                 .store(noise_suppression, Ordering::Relaxed);
             self.mark_dirty();
         }
-        // Noise filter (high-pass/low-pass on the RVC input), gate threshold
-        // and level matching (RVC rms_mix_rate) — all apply live from the next block.
-        let mut noise_filter = self.rvc_noise_filter;
-        if ui
-            .checkbox(
-                &mut noise_filter,
-                lt!(
-                    l,
-                    "Noise filter — high-pass 100 Hz + low-pass 7.6 kHz before the AI voice",
-                    "Filtro de ruído — passa-altas 100 Hz + passa-baixas 7,6 kHz antes da voz IA"
-                ),
-            )
-            .on_hover_text(lt!(
-                l,
-                "Removes desk rumble, air-conditioning hum and very high hiss from the 16 kHz input before ContentVec/RMVPE (4th-order Butterworth, same as VCClient). Applies from the next block; no effect on the DSP-only voice effects.",
-                "Remove ruído de mesa, zumbido de ar condicionado e chiado muito agudo da entrada de 16 kHz antes do ContentVec/RMVPE (Butterworth de 4.ª ordem, como no VCClient). Aplica-se a partir do próximo bloco; sem efeito nos efeitos de voz só DSP."
-            ))
-            .changed()
-        {
-            self.rvc_noise_filter = noise_filter;
-            self.mark_dirty();
-            if let Some(engine) = &self.engine {
-                engine.set_rvc_noise_filter(noise_filter);
-            } else if self.engine_start_rx.is_some() && self.engine_starting_ai {
-                self.restart_engine_if_running();
-            }
-        }
-        let mut gate_changed = false;
-        ui.horizontal(|ui| {
-            ui_kit::micro_label(ui, lt!(l, "NOISE GATE", "PORTÃO DE RUÍDO"));
-            ui.add_space(6.0);
-            ui.spacing_mut().slider_width = 150.0;
-            if ui
-                .add(
-                    egui::Slider::new(&mut self.params.gate_threshold_db, -80.0..=0.0)
-                        .show_value(false)
-                        .step_by(1.0),
-                )
-                .on_hover_text(lt!(
-                    l,
-                    "RMS gate threshold: the microphone is cut below this level (opens at the threshold, closes below 70 % of it). Raise it 6–10 dB above the room noise shown by 'Input now' (or in Advanced & diagnostics) if background noise is being converted by the AI voice. Same control as Voice effects → Advanced effect settings → Gate.",
-                    "Limiar do portão RMS: o microfone é cortado abaixo deste nível (abre no limiar, fecha abaixo de 70 % dele). Sobe 6–10 dB acima do ruído da sala mostrado em \"Entrada agora\" (ou em Avançado e diagnóstico) se o ruído de fundo estiver a ser convertido pela voz IA. É o mesmo controlo de Efeitos de voz → Configurações avançadas → Gate."
-                ))
-                .changed()
-            {
-                gate_changed = true;
-            }
-            ui_kit::value_pill(ui, &format!("{:.0} dB", self.params.gate_threshold_db));
-        });
-        if gate_changed {
-            self.selected_preset = None;
-            self.shared.params.store(&self.params);
-            self.mark_dirty();
-        }
-        // Live input readout (peak dBFS, same source as the capture callback)
-        // so the gate threshold can be set above the room noise; "GATE CLOSED"
-        // appears while the smoothed level sits below the closing point.
-        if self.engine.is_some() {
-            let meter = self.gate_meter_db;
-            let closed = meter < self.params.gate_threshold_db - 3.0;
-            ui.horizontal(|ui| {
-                ui_kit::hint_text(
-                    ui,
-                    &lf!(
-                        l,
-                        "Input now: {meter:.0} dBFS (peak) — set the threshold 6–10 dB above it",
-                        "Entrada agora: {meter:.0} dBFS (pico) — ajuste o limiar 6–10 dB acima"
-                    ),
-                );
-                if closed {
-                    ui_kit::value_pill(ui, lt!(l, "GATE CLOSED", "PORTÃO FECHADO"));
-                }
-            });
-        }
-        let mut level_match_changed = false;
-        ui.horizontal(|ui| {
-            ui_kit::micro_label(
-                ui,
-                lt!(
-                    l,
-                    "LEVEL MATCHING (RVC ENVELOPE)",
-                    "NIVELAMENTO (ENVELOPE RVC)"
-                ),
-            );
-            ui.add_space(6.0);
-            ui.spacing_mut().slider_width = 150.0;
-            if ui
-                .add(
-                    egui::Slider::new(&mut self.rvc_level_match, 0.0..=1.0)
-                        .show_value(false)
-                        .step_by(0.05),
-                )
-                .on_hover_text(lt!(
-                    l,
-                    "Makes the AI output follow the level of your microphone (official RVC rms_mix_rate): quiet input between words comes out as quiet as it went in instead of at the model's own level. 0% off; 75% recommended for background noise between words; 100% matches the input level exactly (gain capped at +12 dB). Applies from the next block.",
-                    "Faz a saída da IA seguir o nível do microfone (rms_mix_rate oficial do RVC): a entrada baixa entre palavras sai tão baixa como entrou, em vez do nível do modelo. 0% desligado; 75% recomendado para ruído de fundo entre palavras; 100% iguala exatamente o nível de entrada (ganho limitado a +12 dB). Aplica-se a partir do próximo bloco."
-                ))
-                .changed()
-            {
-                level_match_changed = true;
-            }
-            ui_kit::value_pill(ui, &format!("{:.0}%", self.rvc_level_match * 100.0));
-        });
-        if level_match_changed {
-            self.mark_dirty();
-            let rate = 1.0 - self.rvc_level_match;
-            if let Some(engine) = &self.engine {
-                engine.set_rvc_rms_mix_rate(rate);
-            } else if self.engine_start_rx.is_some() && self.engine_starting_ai {
-                self.restart_engine_if_running();
-            }
-        }
-        // Optional FAISS retrieval index shipped with the voice (or detected
-        // automatically): blend amount applied to ContentVec features.
-        if let Some(index_path) = &index_path {
-            ui.add_space(2.0);
-            let mut index_changed = false;
-            ui.horizontal(|ui| {
-                ui_kit::micro_label(
-                    ui,
-                    lt!(l, "INDEX RETRIEVAL (FAISS)", "RETRIEVAL DO ÍNDICE (FAISS)"),
-                );
-                ui.add_space(6.0);
-                ui.spacing_mut().slider_width = 150.0;
-                let response = ui
-                    .add(
-                        egui::Slider::new(&mut self.rvc_index_rate, 0.0..=1.0)
-                            .show_value(false)
-                            .step_by(0.05),
-                    )
-                    .on_hover_text(lt!(
-                        l,
-                        "How much of each ContentVec frame is blended with its 8 nearest neighbours in the voice's .index file. 0% turns retrieval off; 75% is the RVC default. Applies from the next block.",
-                        "Quanto de cada quadro ContentVec é misturado com os 8 vizinhos mais próximos no ficheiro .index da voz. 0% desliga o retrieval; 75% é o padrão do RVC. Aplica-se a partir do próximo bloco."
-                    ));
-                if response.changed() {
-                    index_changed = true;
-                }
-                ui_kit::value_pill(ui, &format!("{:.0}%", self.rvc_index_rate * 100.0));
-            });
-            if index_changed {
-                self.mark_dirty();
-                if let Some(engine) = &self.engine {
-                    engine.set_rvc_index_rate(self.rvc_index_rate);
-                } else if self.engine_start_rx.is_some() && self.engine_starting_ai {
-                    self.restart_engine_if_running();
-                }
-            }
-            let mut protect_changed = false;
-            ui.horizontal(|ui| {
-                ui_kit::micro_label(
-                    ui,
-                    lt!(
-                        l,
-                        "PROTECT (UNVOICED SOUNDS)",
-                        "PROTEÇÃO (SONS NÃO VOZEADOS)"
-                    ),
-                );
-                ui.add_space(6.0);
-                ui.spacing_mut().slider_width = 150.0;
-                let response = ui
-                    .add(
-                        egui::Slider::new(&mut self.rvc_protect, 0.0..=0.5)
-                            .show_value(false)
-                            .step_by(0.05),
-                    )
-                    .on_hover_text(lt!(
-                        l,
-                        "Official RVC protect, only with a FAISS index: unvoiced frames (s/t/f consonants, breaths) keep protect × index blend + (1 − protect) × original ContentVec features, so consonants stay crisp instead of being pulled toward the training voice. 50% = off (default, same as VCClient); 0% keeps unvoiced frames fully original; 5–35% is the useful range (RVC WebUI default 33%). Applies from the next block.",
-                        "Protect oficial do RVC, só com índice FAISS: os quadros não vozeados (consoantes s/t/f, respirações) ficam com protect × mistura do índice + (1 − protect) × features originais do ContentVec, para as consoantes ficarem nítidas em vez de puxadas para a voz de treino. 50% = desligado (padrão, como no VCClient); 0% mantém os quadros não vozeados totalmente originais; 5–35% é o intervalo útil (padrão do RVC WebUI: 33%). Aplica-se a partir do próximo bloco."
-                    ));
-                if response.changed() {
-                    protect_changed = true;
-                }
-                ui_kit::value_pill(ui, &format!("{:.0}%", self.rvc_protect * 100.0));
-            });
-            if protect_changed {
-                self.mark_dirty();
-                if let Some(engine) = &self.engine {
-                    engine.set_rvc_protect(self.rvc_protect);
-                } else if self.engine_start_rx.is_some() && self.engine_starting_ai {
-                    self.restart_engine_if_running();
-                }
-            }
-            let name = index_path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or("voice.index");
-            ui_kit::hint_text(
-                ui,
-                &lf!(
-                    l,
-                    "FAISS index: {name} — blends retrieved target-voice features before the generator.",
-                    "Índice FAISS: {name} — mistura features da voz alvo antes do gerador."
-                ),
-            );
-        }
-        if estimate_dsp_latency_ms(48_000.0, &self.params) > 0.5 {
-            ui_kit::hint_text(
-                ui,
-                lt!(
-                    l,
-                    "Tip: pitch/formant effects add latency; use the button above or the Natural preset for the minimum.",
-                    "Dica: os efeitos de pitch/formants adicionam latência; use o botão acima ou o preset Natural para o mínimo."
-                ),
-            );
-        }
 
+        // ---- Always-visible engine status, warnings and errors ----
         // Loading strip while the background thread loads the models.
         if self.engine_start_rx.is_some() && self.engine_starting_ai {
             ui.add_space(10.0);
@@ -3639,61 +3309,414 @@ impl VoiceChangerApp {
                 }
             }
         }
+        if let Some(notice) = &self.rvc_notice {
+            ui.add_space(6.0);
+            ui_kit::hint_text(ui, notice);
+        }
 
-        egui::CollapsingHeader::new(
-            egui::RichText::new(lt!(
+        // ---- Advanced voice settings (collapsed by default, not persisted) ----
+        ui.add_space(6.0);
+        let current_ms = self.rvc_chunk_ms.unwrap_or(vc_rvc::DEFAULT_CHUNK_MS);
+        let summary = block_label(l, current_ms);
+        if ui_kit::collapsible_header(
+            ui,
+            lt!(
                 l,
-                "Model technical details",
-                "Detalhes técnicos do modelo"
-            ))
-            .font(ui_kit::semibold(12.5)),
+                "Advanced voice settings",
+                "Configurações avançadas da voz"
+            ),
+            &summary,
+            self.ai_advanced_open,
         )
-        .show(ui, |ui| {
-            ui_kit::hint_text(
+        .clicked()
+        {
+            self.ai_advanced_open = !self.ai_advanced_open;
+            if !self.ai_advanced_open {
+                self.block_menu_open = false;
+            }
+        }
+        if !self.ai_advanced_open {
+            return;
+        }
+        ui.add_space(8.0);
+        ui_kit::soft_panel().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+
+            // Processing block (latency / quality choice).
+            ui_kit::three_column_row_sized(
                 ui,
-                &if l.is_pt() {
-                    format!(
-                        "Saída {} Hz · hop {} · locutor {} · Licença: {} · Consentimento: {}",
-                        manifest.sample_rate,
-                        manifest.hop_length,
-                        manifest.speaker_id,
-                        manifest.license,
-                        manifest.consent
-                    )
+                ui_kit::ROW_H_BLOCK,
+                |ui| {
+                    ui_kit::row_label(ui, lt!(l, "Processing block", "Bloco de processamento"));
+                },
+                |ui, width| {
+                    let label = block_label(l, current_ms);
+                    if ui_kit::select_field(ui, width, &label, self.block_menu_open).clicked() {
+                        self.block_menu_open = !self.block_menu_open;
+                        self.voice_menu_open = false;
+                    }
+                },
+                |_ui| {},
+            );
+            if self.block_menu_open {
+                ui.add_space(6.0);
+                let mut chosen: Option<u32> = None;
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+                    for option in [100u32, 150, 200, 250, 300, 400, 500, 750, 1000] {
+                        if ui_kit::chip_button(ui, &block_label(l, option), option == current_ms)
+                            .clicked()
+                        {
+                            chosen = Some(option);
+                        }
+                    }
+                });
+                if let Some(ms) = chosen {
+                    self.rvc_chunk_ms = Some(ms);
+                    self.block_menu_open = false;
+                    self.mark_dirty();
+                    if self.is_engine_active() {
+                        self.restart_engine_if_running();
+                    }
+                }
+            }
+
+            // Context + SOLA note and the "Minimum latency" button.
+            ui.add_space(6.0);
+            let mut minimal_clicked = false;
+            ui.horizontal(|ui| {
+                let total = ui.available_width();
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let ghost =
+                        ui_kit::ghost_button(ui, lt!(l, "Minimum latency", "Latência mínima"));
+                    let hint_w = (total - ghost.rect.width() - 18.0).max(160.0);
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(hint_w, 0.0),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.set_width(hint_w);
+                            let (ic, _) = ui
+                                .allocate_exact_size(egui::vec2(15.0, 18.0), egui::Sense::hover());
+                            let c = ic.center();
+                            let p = ui.painter();
+                            let info_col = egui::Color32::from_rgb(125, 139, 153);
+                            p.circle_stroke(c, 6.5, egui::Stroke::new(1.5, info_col));
+                            p.line_segment(
+                                [egui::pos2(c.x, c.y - 1.2), egui::pos2(c.x, c.y + 3.4)],
+                                egui::Stroke::new(1.6, info_col),
+                            );
+                            p.circle_filled(egui::pos2(c.x, c.y - 3.8), 1.1, info_col);
+                            ui.add_space(1.0);
+                            let mut job = egui::text::LayoutJob::default();
+                            job.wrap.max_width = (hint_w - 24.0).max(80.0);
+                            let strong = ui_kit::fmt(
+                                ui_kit::semibold(12.0),
+                                egui::Color32::from_rgb(207, 216, 225),
+                            );
+                            let plain = ui_kit::fmt(ui_kit::regular(12.0), ui_kit::TEXT_2);
+                            if l.is_pt() {
+                                job.append("Contexto + SOLA: ", 0.0, strong);
+                                job.append(
+                                    "blocos de 150 ms ou mais enxergam até 300 ms do áudio anterior e alinham a fase antes do crossfade.",
+                                    0.0,
+                                    plain,
+                                );
+                            } else {
+                                job.append("Context + SOLA: ", 0.0, strong);
+                                job.append(
+                                    "blocks of 150 ms or more see up to 300 ms of previous audio and align the phase before the crossfade.",
+                                    0.0,
+                                    plain,
+                                );
+                            }
+                            ui.add(
+                                egui::Label::new(job)
+                                    .selectable(false)
+                                    .wrap_mode(egui::TextWrapMode::Wrap),
+                            );
+                        },
+                    );
+                    if ghost.clicked() {
+                        minimal_clicked = true;
+                    }
+                });
+            });
+            if minimal_clicked {
+                self.rvc_chunk_ms = Some(100);
+                if let Some(index) = self.presets.iter().position(|p| p.name == "Natural") {
+                    self.params = self.presets[index].to_dsp();
+                    self.selected_preset = Some(index);
                 } else {
-                    format!(
-                        "Output {} Hz · hop {} · speaker {} · License: {} · Consent: {}",
-                        manifest.sample_rate,
-                        manifest.hop_length,
-                        manifest.speaker_id,
-                        manifest.license,
-                        manifest.consent
+                    self.params = DspParams::default();
+                    self.selected_preset = None;
+                }
+                self.shared.params.store(&self.params);
+                self.mark_dirty();
+                self.rvc_notice = Some(
+                    lt!(
+                        l,
+                        "Minimum latency mode enabled: 100 ms block (turbo, no context) and neutral effects.",
+                        "Modo latência mínima ativado: bloco de 100 ms (turbo, sem contexto) e efeitos neutros."
                     )
+                    .to_string(),
+                );
+                if self.is_engine_active() {
+                    self.restart_engine_if_running();
+                }
+            }
+
+            ui_kit::divider(ui);
+
+            // Noise filter (high-pass/low-pass on the RVC input).
+            let mut noise_filter = self.rvc_noise_filter;
+            if ui
+                .checkbox(&mut noise_filter, lt!(l, "Noise filter", "Filtro de ruído"))
+                .on_hover_text(lt!(
+                    l,
+                    "Removes desk rumble, air-conditioning hum and very high hiss from the 16 kHz input before ContentVec/RMVPE (4th-order Butterworth, same as VCClient). Applies from the next block; no effect on the DSP-only voice effects.",
+                    "Remove ruído de mesa, zumbido de ar condicionado e chiado muito agudo da entrada de 16 kHz antes do ContentVec/RMVPE (Butterworth de 4.ª ordem, como no VCClient). Aplica-se a partir do próximo bloco; sem efeito nos efeitos de voz só DSP."
+                ))
+                .changed()
+            {
+                self.rvc_noise_filter = noise_filter;
+                self.mark_dirty();
+                if let Some(engine) = &self.engine {
+                    engine.set_rvc_noise_filter(noise_filter);
+                } else if self.engine_start_rx.is_some() && self.engine_starting_ai {
+                    self.restart_engine_if_running();
+                }
+            }
+            ui.add_space(4.0);
+
+            // Gate threshold (shared with the DSP gate, applies live).
+            let mut gate_changed = false;
+            let gate_resp = ui_kit::slider_row(
+                ui,
+                lt!(
+                    l,
+                    "Silence background when not speaking",
+                    "Silenciar o fundo quando não falo"
+                ),
+                &format!("{:.0} dB", self.params.gate_threshold_db),
+                |ui, _width| {
+                    ui.add(
+                        egui::Slider::new(&mut self.params.gate_threshold_db, -80.0..=0.0)
+                            .show_value(false)
+                            .step_by(1.0),
+                    )
+                    .on_hover_text(lt!(
+                        l,
+                        "Noise gate (RMS threshold): the microphone is cut below this level (opens at the threshold, closes below 70 % of it). Raise it 6–10 dB above the room noise shown by 'Input now' (or in Advanced & diagnostics) if background noise is being converted by the AI voice. Same control as Voice effects → Advanced effect settings → Gate.",
+                        "Portão de ruído (limiar RMS): o microfone é cortado abaixo deste nível (abre no limiar, fecha abaixo de 70 % dele). Sobe 6–10 dB acima do ruído da sala mostrado em \"Entrada agora\" (ou em Avançado e diagnóstico) se o ruído de fundo estiver a ser convertido pela voz IA. É o mesmo controlo de Efeitos de voz → Configurações avançadas → Gate."
+                    ))
                 },
             );
-            let folder = voice.dir.display().to_string();
-            ui_kit::hint_text(ui, &lf!(l, "Folder: {folder}", "Pasta: {folder}"));
+            if gate_resp.changed() {
+                gate_changed = true;
+            }
+            if gate_changed {
+                self.selected_preset = None;
+                self.shared.params.store(&self.params);
+                self.mark_dirty();
+            }
+            // Live input readout (peak dBFS, same source as the capture callback)
+            // so the gate threshold can be set above the room noise; "GATE
+            // CLOSED" appears while the smoothed level sits below the closing point.
+            if self.engine.is_some() {
+                let meter = self.gate_meter_db;
+                let closed = meter < self.params.gate_threshold_db - 3.0;
+                ui.horizontal(|ui| {
+                    ui_kit::hint_text(
+                        ui,
+                        &lf!(
+                            l,
+                            "Input now: {meter:.0} dBFS (peak) — set the threshold 6–10 dB above it",
+                            "Entrada agora: {meter:.0} dBFS (pico) — ajuste o limiar 6–10 dB acima"
+                        ),
+                    );
+                    if closed {
+                        ui_kit::value_pill(ui, lt!(l, "GATE CLOSED", "PORTÃO FECHADO"));
+                    }
+                });
+            }
+
+            // Level matching (RVC rms_mix_rate).
+            let mut level_match_changed = false;
+            let level_resp = ui_kit::slider_row(
+                ui,
+                lt!(l, "Follow my volume", "Acompanhar meu volume"),
+                &format!("{:.0}%", self.rvc_level_match * 100.0),
+                |ui, _width| {
+                    ui.add(
+                        egui::Slider::new(&mut self.rvc_level_match, 0.0..=1.0)
+                            .show_value(false)
+                            .step_by(0.05),
+                    )
+                    .on_hover_text(lt!(
+                        l,
+                        "Level matching: makes the AI output follow the level of your microphone (official RVC rms_mix_rate): quiet input between words comes out as quiet as it went in instead of at the model's own level. 0% off; 75% recommended for background noise between words; 100% matches the input level exactly (gain capped at +12 dB). Applies from the next block.",
+                        "Nivelamento: faz a saída da IA seguir o nível do microfone (rms_mix_rate oficial do RVC): a entrada baixa entre palavras sai tão baixa como entrou, em vez do nível do modelo. 0% desligado; 75% recomendado para ruído de fundo entre palavras; 100% iguala exatamente o nível de entrada (ganho limitado a +12 dB). Aplica-se a partir do próximo bloco."
+                    ))
+                },
+            );
+            if level_resp.changed() {
+                level_match_changed = true;
+            }
+            if level_match_changed {
+                self.mark_dirty();
+                let rate = 1.0 - self.rvc_level_match;
+                if let Some(engine) = &self.engine {
+                    engine.set_rvc_rms_mix_rate(rate);
+                } else if self.engine_start_rx.is_some() && self.engine_starting_ai {
+                    self.restart_engine_if_running();
+                }
+            }
+
+            // Optional FAISS retrieval index shipped with the voice (or detected
+            // automatically): blend amount applied to ContentVec features.
             if let Some(index_path) = &index_path {
-                let index_name = index_path.display().to_string();
-                let rate = self.rvc_index_rate * 100.0;
-                let protect = self.rvc_protect * 100.0;
+                let mut index_changed = false;
+                let index_resp = ui_kit::slider_row(
+                    ui,
+                    lt!(
+                        l,
+                        "Similarity to the target voice",
+                        "Similaridade com a voz alvo"
+                    ),
+                    &format!("{:.0}%", self.rvc_index_rate * 100.0),
+                    |ui, _width| {
+                        ui.add(
+                            egui::Slider::new(&mut self.rvc_index_rate, 0.0..=1.0)
+                                .show_value(false)
+                                .step_by(0.05),
+                        )
+                        .on_hover_text(lt!(
+                            l,
+                            "Index retrieval (FAISS): how much of each ContentVec frame is blended with its 8 nearest neighbours in the voice's .index file. 0% turns retrieval off; 75% is the RVC default. Applies from the next block.",
+                            "Retrieval do índice (FAISS): quanto de cada quadro ContentVec é misturado com os 8 vizinhos mais próximos no ficheiro .index da voz. 0% desliga o retrieval; 75% é o padrão do RVC. Aplica-se a partir do próximo bloco."
+                        ))
+                    },
+                );
+                if index_resp.changed() {
+                    index_changed = true;
+                }
+                if index_changed {
+                    self.mark_dirty();
+                    if let Some(engine) = &self.engine {
+                        engine.set_rvc_index_rate(self.rvc_index_rate);
+                    } else if self.engine_start_rx.is_some() && self.engine_starting_ai {
+                        self.restart_engine_if_running();
+                    }
+                }
+                let mut protect_changed = false;
+                let protect_resp = ui_kit::slider_row(
+                    ui,
+                    lt!(
+                        l,
+                        "Protect consonants and breaths",
+                        "Proteger consoantes e respirações"
+                    ),
+                    &format!("{:.0}%", self.rvc_protect * 100.0),
+                    |ui, _width| {
+                        ui.add(
+                            egui::Slider::new(&mut self.rvc_protect, 0.0..=0.5)
+                                .show_value(false)
+                                .step_by(0.05),
+                        )
+                        .on_hover_text(lt!(
+                            l,
+                            "Official RVC protect, only with a FAISS index: unvoiced frames (s/t/f consonants, breaths) keep protect × index blend + (1 − protect) × original ContentVec features, so consonants stay crisp instead of being pulled toward the training voice. 50% = off (default, same as VCClient); 0% keeps unvoiced frames fully original; 5–35% is the useful range (RVC WebUI default 33%). Applies from the next block.",
+                            "Protect oficial do RVC, só com índice FAISS: os quadros não vozeados (consoantes s/t/f, respirações) ficam com protect × mistura do índice + (1 − protect) × features originais do ContentVec, para as consoantes ficarem nítidas em vez de puxadas para a voz de treino. 50% = desligado (padrão, como no VCClient); 0% mantém os quadros não vozeados totalmente originais; 5–35% é o intervalo útil (padrão do RVC WebUI: 33%). Aplica-se a partir do próximo bloco."
+                        ))
+                    },
+                );
+                if protect_resp.changed() {
+                    protect_changed = true;
+                }
+                if protect_changed {
+                    self.mark_dirty();
+                    if let Some(engine) = &self.engine {
+                        engine.set_rvc_protect(self.rvc_protect);
+                    } else if self.engine_start_rx.is_some() && self.engine_starting_ai {
+                        self.restart_engine_if_running();
+                    }
+                }
+                let name = index_path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("voice.index");
                 ui_kit::hint_text(
                     ui,
                     &lf!(
                         l,
-                        "FAISS retrieval index: {index_name} (blend {rate:.0}%, protect {protect:.0}% — 50% = off)",
-                        "Índice de retrieval FAISS: {index_name} (mistura {rate:.0}%, protect {protect:.0}% — 50% = desligado)"
+                        "FAISS index: {name} — blends retrieved target-voice features before the generator.",
+                        "Índice FAISS: {name} — mistura features da voz alvo antes do gerador."
                     ),
                 );
             }
+            if estimate_dsp_latency_ms(48_000.0, &self.params) > 0.5 {
+                ui_kit::hint_text(
+                    ui,
+                    lt!(
+                        l,
+                        "Tip: pitch/formant effects add latency; use the button above or the Natural preset for the minimum.",
+                        "Dica: os efeitos de pitch/formants adicionam latência; use o botão acima ou o preset Natural para o mínimo."
+                    ),
+                );
+            }
+
+            egui::CollapsingHeader::new(
+                egui::RichText::new(lt!(
+                    l,
+                    "Model technical details",
+                    "Detalhes técnicos do modelo"
+                ))
+                .font(ui_kit::semibold(12.5)),
+            )
+            .show(ui, |ui| {
+                ui_kit::hint_text(
+                    ui,
+                    &if l.is_pt() {
+                        format!(
+                            "Saída {} Hz · hop {} · locutor {} · Licença: {} · Consentimento: {}",
+                            manifest.sample_rate,
+                            manifest.hop_length,
+                            manifest.speaker_id,
+                            manifest.license,
+                            manifest.consent
+                        )
+                    } else {
+                        format!(
+                            "Output {} Hz · hop {} · speaker {} · License: {} · Consent: {}",
+                            manifest.sample_rate,
+                            manifest.hop_length,
+                            manifest.speaker_id,
+                            manifest.license,
+                            manifest.consent
+                        )
+                    },
+                );
+                let folder = voice.dir.display().to_string();
+                ui_kit::hint_text(ui, &lf!(l, "Folder: {folder}", "Pasta: {folder}"));
+                if let Some(index_path) = &index_path {
+                    let index_name = index_path.display().to_string();
+                    let rate = self.rvc_index_rate * 100.0;
+                    let protect = self.rvc_protect * 100.0;
+                    ui_kit::hint_text(
+                        ui,
+                        &lf!(
+                            l,
+                            "FAISS retrieval index: {index_name} (blend {rate:.0}%, protect {protect:.0}% — 50% = off)",
+                            "Índice de retrieval FAISS: {index_name} (mistura {rate:.0}%, protect {protect:.0}% — 50% = desligado)"
+                        ),
+                    );
+                }
+            });
         });
-        if let Some(notice) = &self.rvc_notice {
-            ui.add_space(4.0);
-            ui_kit::hint_text(ui, notice);
-        }
     }
 
     fn ui_neural(&mut self, ui: &mut egui::Ui) {
+
         let l = self.lang;
         egui::CollapsingHeader::new(lt!(
             l,
@@ -5316,6 +5339,29 @@ impl VoiceChangerApp {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(ui_kit::BG))
             .show(ui, |ui| {
+                // Fixed bottom panel: the Turn On/Off button and its status line
+                // stay visible for every tab while the content above scrolls.
+                egui::Panel::bottom("vc_primary_action_panel")
+                    .show_separator_line(false)
+                    .frame(
+                        egui::Frame::new()
+                            .fill(ui_kit::BG)
+                            .inner_margin(egui::Margin {
+                                left: 26,
+                                right: 26,
+                                top: 0,
+                                bottom: 10,
+                            }),
+                    )
+                    .show(ui, |ui| {
+                        let (line, _) = ui.allocate_exact_size(
+                            egui::vec2(ui.available_width(), 1.0),
+                            egui::Sense::hover(),
+                        );
+                        ui.painter().rect_filled(line, 0.0, ui_kit::LINE);
+                        ui.add_space(10.0);
+                        self.ui_primary_action(ui);
+                    });
                 egui::ScrollArea::vertical()
                     .auto_shrink([false; 2])
                     .show(ui, |ui| {
@@ -5333,8 +5379,6 @@ impl VoiceChangerApp {
                                 self.ui_step_voice(ui);
                                 ui.add_space(10.0);
                                 self.ui_step_output(ui);
-                                ui.add_space(10.0);
-                                self.ui_primary_action(ui);
                             });
                         self.ui_footer(ui);
                     });
