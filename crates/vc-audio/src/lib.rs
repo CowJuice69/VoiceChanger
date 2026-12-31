@@ -409,9 +409,9 @@ pub(crate) fn pick_input_device(host: &cpal::Host) -> Result<cpal::Device, Audio
                     .into_iter()
                     .find(|device| !is_virtual_cable_input(&device.to_string()))
             });
-            real_input.or(fallback).ok_or_else(|| {
-                AudioError("no input device (microphone) found".into())
-            })
+            real_input
+                .or(fallback)
+                .ok_or_else(|| AudioError("no input device (microphone) found".into()))
         }
     }
 }
@@ -453,9 +453,9 @@ impl AudioEngine {
             }
         };
 
-        let input_supported = input_device.default_input_config().map_err(|e| {
-            AudioError(format!("failed to query the input configuration: {e}"))
-        })?;
+        let input_supported = input_device
+            .default_input_config()
+            .map_err(|e| AudioError(format!("failed to query the input configuration: {e}")))?;
         let output_supported = output_device
             .default_output_config()
             .map_err(|e| AudioError(format!("failed to query the output configuration: {e}")))?;
@@ -496,9 +496,8 @@ impl AudioEngine {
                 Some(dir) => match NeuralStream::spawn_from_dir(dir, input_config.sample_rate) {
                     Ok(stream) => Some(stream),
                     Err(err) => {
-                        neural_warning = Some(format!(
-                            "Neural model unavailable: {err}. Using DSP only."
-                        ));
+                        neural_warning =
+                            Some(format!("Neural model unavailable: {err}. Using DSP only."));
                         None
                     }
                 },
@@ -660,6 +659,9 @@ where
     // RNNoise background noise suppression before the neural voice stage
     // (active at 48 kHz; pass-through at other capture rates).
     let mut noise_suppressor = vc_dsp::NoiseSuppressor::new(in_rate as f32);
+    // While an AI voice is converting, the post-gate effects are bypassed:
+    // their state is cleared once on entry so a later fallback starts clean.
+    let mut effects_bypassed = false;
 
     let input_err_shared = shared.clone();
     let input_stream = input_device
@@ -696,16 +698,31 @@ where
 
                 processed.clear();
                 processed.extend_from_slice(&mono);
-                chain.process_block(&mut processed, &params);
-                // Optional neural stage. On fallback it leaves the block as
-                // the DSP output, so the pipeline keeps working seamlessly.
                 if let Some(neural) = neural.as_mut() {
+                    // AI voice active: only the noise gate runs before the
+                    // model (plus RNNoise below). Pitch, formant, EQ, drive,
+                    // robot, reverb and gain never reach the AI voice; they
+                    // stay bypassed (and cleared) while it is converting.
+                    chain.process_gate(&mut processed, &params);
                     // Background noise suppression (RNNoise) before the AI
                     // voice so room noise is not converted into artifacts.
                     if in_shared.noise_suppression.load(Ordering::Relaxed) {
                         noise_suppressor.process_block(&mut processed);
                     }
                     neural.process_block(&mut processed);
+                    if neural.stats().is_fallback() {
+                        // The AI voice failed or is unavailable: finish the
+                        // effects chain on the untouched (gated) block so the
+                        // fallback keeps the DSP voice instead of a raw mic.
+                        chain.process_after_gate(&mut processed, &params);
+                        effects_bypassed = false;
+                    } else if !effects_bypassed {
+                        chain.reset_effects();
+                        effects_bypassed = true;
+                    }
+                } else {
+                    // Effects-only mode: full DSP chain as before.
+                    chain.process_block(&mut processed, &params);
                 }
                 // Neither generator peaks nor boosted effects clip hard.
                 limit_block(&mut processed);

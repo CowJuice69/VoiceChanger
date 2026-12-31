@@ -439,27 +439,45 @@ impl DspChain {
 
     /// Processes a block in place, computing all coefficients once.
     pub fn process_block(&mut self, block: &mut [f32], p: &DspParams) {
+        self.process_gate(block, p);
+        self.process_after_gate(block, p);
+    }
+
+    /// First half of the chain: the noise gate only (`gate_threshold_db`,
+    /// `gate_attack_ms`, `gate_release_ms`). Used before an active AI voice so
+    /// the model only sees gated microphone audio, never pitch, formants, EQ,
+    /// drive, robot or reverb.
+    pub fn process_gate(&mut self, block: &mut [f32], p: &DspParams) {
         let p = p.clamped();
         let threshold = db_to_lin(p.gate_threshold_db);
         let attack = time_coeff(p.gate_attack_ms, self.sample_rate);
         let release = time_coeff(p.gate_release_ms, self.sample_rate);
+        for sample in block.iter_mut() {
+            *sample = self.gate.process_with(*sample, threshold, attack, release);
+        }
+    }
 
-        let ratio = 2.0_f32.powf(p.pitch_semitones / 12.0);
+    /// Second half of the chain: formant warper -> pitch shifter -> 3-band EQ
+    /// -> drive/robot -> reverb -> output gain. Used after the AI voice on the
+    /// fallback path (when the neural stage stops converting) so the fallback
+    /// keeps the full effects voice instead of leaking a raw/gated microphone.
+    pub fn process_after_gate(&mut self, block: &mut [f32], p: &DspParams) {
+        let p = p.clamped();
+        let ratio = ratio_from_semitones(p.pitch_semitones);
         let formant_delta = p.formant_semitones - p.pitch_semitones;
         let formant_active = formant_delta.abs() > 0.05;
-        let formant_ratio = 2.0_f32.powf(formant_delta / 12.0);
+        let formant_ratio = ratio_from_semitones(formant_delta);
 
         self.eq.set(p.eq_low_db, p.eq_mid_db, p.eq_high_db);
         let gain = db_to_lin(p.gain_db);
         let sr = self.sample_rate;
 
         for sample in block.iter_mut() {
-            let gated = self.gate.process_with(*sample, threshold, attack, release);
             let formed = if formant_active {
-                self.formant.process(gated, formant_ratio)
+                self.formant.process(*sample, formant_ratio)
             } else {
                 self.formant.reset();
-                gated
+                *sample
             };
             let pitched = self.pitch.process(formed, ratio);
             let toned = self.eq.process(pitched);
@@ -468,6 +486,21 @@ impl DspChain {
             *sample = reverbed * gain;
         }
     }
+
+    /// Drops the state of every effect after the gate (formant, pitch, EQ,
+    /// drive/robot, reverb) while keeping the gate envelope untouched.
+    pub fn reset_effects(&mut self) {
+        self.formant.reset();
+        self.pitch.reset();
+        self.eq.reset();
+        self.drive.reset();
+        self.reverb.reset();
+    }
+}
+
+/// Frequency ratio for a shift in semitones (12-TET).
+fn ratio_from_semitones(semitones: f32) -> f32 {
+    2.0_f32.powf(semitones / 12.0)
 }
 
 /// Estimated algorithmic latency added by the DSP chain (not counting device
@@ -673,6 +706,94 @@ mod tests {
     }
 
     #[test]
+    fn gate_and_after_gate_halves_match_the_full_chain() {
+        let params = DspParams {
+            pitch_semitones: -7.0,
+            formant_semitones: -7.0,
+            gate_threshold_db: -45.0,
+            eq_low_db: -6.0,
+            eq_mid_db: 4.0,
+            eq_high_db: 3.0,
+            drive_db: 9.0,
+            robot_mix: 0.25,
+            reverb_mix: 0.3,
+            gain_db: -2.0,
+            ..Default::default()
+        };
+        let input = sine(330.0, 24_000);
+        let mut whole = input.clone();
+        DspChain::new(SR, 20.0).process_block(&mut whole, &params);
+        let mut split = input;
+        let mut chain = DspChain::new(SR, 20.0);
+        chain.process_gate(&mut split, &params);
+        chain.process_after_gate(&mut split, &params);
+        for (i, (a, b)) in whole.iter().zip(&split).enumerate() {
+            assert!((a - b).abs() < 1e-4, "mismatch at {i}: {a} vs {b}");
+        }
+    }
+
+    #[test]
+    fn gate_half_never_applies_voice_effects_before_the_ai() {
+        // Monster-like effect settings: before an active AI voice only the
+        // gate may run, so a 220 Hz tone keeps its pitch, has no drive
+        // distortion, no reverb tail and no gain change.
+        let params = DspParams {
+            pitch_semitones: -7.0,
+            formant_semitones: -7.0,
+            gate_threshold_db: -45.0,
+            eq_low_db: -12.0,
+            eq_high_db: 8.0,
+            drive_db: 18.0,
+            robot_mix: 0.8,
+            reverb_mix: 0.4,
+            gain_db: 6.0,
+            ..Default::default()
+        };
+        let input = sine(220.0, 48_000);
+        let mut gated = input.clone();
+        let mut chain = DspChain::new(SR, 20.0);
+        chain.process_gate(&mut gated, &params);
+        // After the gate opens the block is an exact copy of the input.
+        for (i, (a, b)) in input.iter().zip(&gated).enumerate().skip(4_800) {
+            assert!(
+                (a - b).abs() < 1e-4,
+                "gate-only changed sample {i}: {a} vs {b}"
+            );
+        }
+        // The effects half by itself does change the same signal (sanity).
+        let mut affected = gated.clone();
+        chain.process_after_gate(&mut affected, &params);
+        let diff = affected
+            .iter()
+            .zip(&gated)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0_f32, f32::max);
+        assert!(
+            diff > 0.1,
+            "effects half should alter the tone, diff {diff}"
+        );
+    }
+
+    #[test]
+    fn reset_effects_keeps_the_gate_envelope() {
+        let params = DspParams {
+            gate_threshold_db: -45.0,
+            reverb_mix: 0.5,
+            ..Default::default()
+        };
+        let mut chain = DspChain::new(SR, 20.0);
+        let mut block = vec![0.5_f32; 4_800];
+        chain.process_block(&mut block, &params);
+        assert!(chain.gate.envelope() > 0.9);
+        chain.reset_effects();
+        assert!(chain.gate.envelope() > 0.9, "gate envelope must survive");
+        // After an effects reset the reverb tail is gone.
+        let mut silence = vec![0.0_f32; 4_800];
+        chain.process_after_gate(&mut silence, &params);
+        assert!(silence.iter().all(|v| v.abs() < 1e-6));
+    }
+
+    #[test]
     fn neutral_params_are_passthrough_after_gate_opens() {
         let params = DspParams {
             gate_threshold_db: -80.0,
@@ -757,7 +878,11 @@ mod tests {
         assert_eq!(gate.envelope(), 0.0);
         // Above the threshold: opens.
         run(&mut gate, threshold * 1.3, 0.2);
-        assert!(gate.envelope() > 0.9, "gate should open: {}", gate.envelope());
+        assert!(
+            gate.envelope() > 0.9,
+            "gate should open: {}",
+            gate.envelope()
+        );
         // Between the close (70 %) and open thresholds: hysteresis keeps it open.
         run(&mut gate, threshold * 0.85, 0.2);
         assert!(
@@ -767,7 +892,11 @@ mod tests {
         );
         // Below 70 % of the threshold: closes.
         run(&mut gate, threshold * 0.5, 0.3);
-        assert!(gate.envelope() < 0.05, "gate should close: {}", gate.envelope());
+        assert!(
+            gate.envelope() < 0.05,
+            "gate should close: {}",
+            gate.envelope()
+        );
     }
 
     #[test]

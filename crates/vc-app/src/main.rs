@@ -70,10 +70,7 @@ const MIN_WINDOW_SIZE: [f32; 2] = [660.0, 720.0];
 fn saved_window_size(size: Option<[f32; 2]>) -> egui::Vec2 {
     match size {
         Some([width, height])
-            if width.is_finite()
-                && height.is_finite()
-                && width > 0.0
-                && height > 0.0 =>
+            if width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0 =>
         {
             egui::vec2(
                 width.clamp(MIN_WINDOW_SIZE[0], 16_000.0),
@@ -87,7 +84,9 @@ fn saved_window_size(size: Option<[f32; 2]>) -> egui::Vec2 {
 /// Saved window outer position in logical points (ignored when invalid).
 fn saved_window_pos(pos: Option<[f32; 2]>) -> Option<egui::Pos2> {
     match pos {
-        Some([x, y]) if x.is_finite() && y.is_finite() && x.abs() <= 16_000.0 && y.abs() <= 16_000.0 => {
+        Some([x, y])
+            if x.is_finite() && y.is_finite() && x.abs() <= 16_000.0 && y.abs() <= 16_000.0 =>
+        {
             Some(egui::pos2(x, y))
         }
         _ => None,
@@ -331,7 +330,10 @@ fn format_diagnostics(input: &DiagnosticsInput) -> String {
             let _ = writeln!(
                 out,
                 "  output: {} ({} Hz, {} ch, {})",
-                engine.output_name, engine.output_rate, engine.output_channels, engine.output_format
+                engine.output_name,
+                engine.output_rate,
+                engine.output_channels,
+                engine.output_format
             );
             let _ = writeln!(
                 out,
@@ -974,8 +976,11 @@ impl VoiceChangerApp {
         let l = self.lang;
         let Some(index) = self.selected_preset else {
             self.notice = Some(
-                l.t("Select a preset to delete.", "Selecione um preset para excluir.")
-                    .to_string(),
+                l.t(
+                    "Select a preset to delete.",
+                    "Selecione um preset para excluir.",
+                )
+                .to_string(),
             );
             return;
         };
@@ -1070,9 +1075,11 @@ impl VoiceChangerApp {
         self.mark_dirty();
         let l = self.lang;
         self.notice = Some(if self.monitor {
-            l.t("Hotkey → output enabled", "Hotkey → saída ativada").to_string()
+            l.t("Hotkey → output enabled", "Hotkey → saída ativada")
+                .to_string()
         } else {
-            l.t("Hotkey → output muted", "Hotkey → saída silenciada").to_string()
+            l.t("Hotkey → output muted", "Hotkey → saída silenciada")
+                .to_string()
         });
     }
 
@@ -1083,8 +1090,11 @@ impl VoiceChangerApp {
         if self.is_engine_active() {
             self.stop_engine();
             self.notice = Some(
-                l.t("Hotkey → VoiceChanger off", "Hotkey → VoiceChanger desligado")
-                    .to_string(),
+                l.t(
+                    "Hotkey → VoiceChanger off",
+                    "Hotkey → VoiceChanger desligado",
+                )
+                .to_string(),
             );
         } else {
             self.start_engine();
@@ -1407,8 +1417,7 @@ impl VoiceChangerApp {
             Err(err) => {
                 self.engine_start_rx = None;
                 self.engine_starting_ai = false;
-                self.engine_error =
-                    Some(format!("could not start the audio engine thread: {err}"));
+                self.engine_error = Some(format!("could not start the audio engine thread: {err}"));
             }
         }
     }
@@ -1606,11 +1615,7 @@ impl VoiceChangerApp {
             .to_string(),
         );
         if let Ok(mut progress) = self.base_download_progress.lock() {
-            *progress = (
-                l.t("starting", "iniciando").to_string(),
-                0,
-                0,
-            );
+            *progress = (l.t("starting", "iniciando").to_string(), 0, 0);
         }
         let (tx, rx) = mpsc::channel();
         self.base_download_rx = Some(rx);
@@ -1786,7 +1791,11 @@ impl VoiceChangerApp {
         self.conv.status = None;
         if !path.is_file() {
             let p = path.display().to_string();
-            self.conv.error = Some(lf!(l, "File not found: {p}", "Ficheiro não encontrado: {p}"));
+            self.conv.error = Some(lf!(
+                l,
+                "File not found: {p}",
+                "Ficheiro não encontrado: {p}"
+            ));
             return;
         }
         let kind = match converter_file_kind(&path) {
@@ -2037,8 +2046,7 @@ impl VoiceChangerApp {
                     let meta_path = tmp.join("meta.json");
                     let meta = converter::convert_pth(&data_dir, &pth, &onnx, &meta_path)?;
                     let index = converter::find_sibling_index(&pth);
-                    let manifest =
-                        converter::manifest_from_meta(&name, &license, &consent, &meta)?;
+                    let manifest = converter::manifest_from_meta(&name, &license, &consent, &meta)?;
                     let id = converter::install_voice(
                         &models_root,
                         &name,
@@ -2083,13 +2091,8 @@ impl VoiceChangerApp {
                 }
             };
         let index = converter::find_sibling_index(&onnx);
-        match converter::install_voice(
-            &self.models_root,
-            &name,
-            &onnx,
-            &manifest,
-            index.as_deref(),
-        ) {
+        match converter::install_voice(&self.models_root, &name, &onnx, &manifest, index.as_deref())
+        {
             Ok(id) => {
                 self.conv.error = None;
                 self.conv.file = None;
@@ -2160,11 +2163,7 @@ impl VoiceChangerApp {
             if ui
                 .add_enabled(
                     !busy,
-                    egui::Button::new(lt!(
-                        l,
-                        "Choose .pth model…",
-                        "Escolher modelo .pth…"
-                    )),
+                    egui::Button::new(lt!(l, "Choose .pth model…", "Escolher modelo .pth…")),
                 )
                 .clicked()
                 && let Some(path) = rfd::FileDialog::new()
@@ -2735,6 +2734,14 @@ impl VoiceChangerApp {
                 "Escolha um efeito pronto abaixo. Funciona offline e tem latência baixa (~30 ms)."
             ),
         );
+        ui_kit::hint_text(
+            ui,
+            lt!(
+                l,
+                "While a Real voice (AI) is active, these effects are bypassed: only the gate and noise suppression run before the AI voice.",
+                "Enquanto uma Voz real (IA) estiver ativa, estes efeitos são ignorados: só o portão e a supressão de ruído atuam antes da voz IA."
+            ),
+        );
         ui.add_space(6.0);
         let mut clicked = None;
         ui.horizontal_wrapped(|ui| {
@@ -2853,7 +2860,7 @@ impl VoiceChangerApp {
                     );
                 });
             } else {
-            ui_kit::warn_panel().show(ui, |ui| {
+                ui_kit::warn_panel().show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.label(
                     egui::RichText::new(lt!(
@@ -3007,26 +3014,31 @@ impl VoiceChangerApp {
                         format!("RVC v2 · {khz} kHz · license {license}")
                     };
                     if !m.consent.trim().is_empty() {
-                        meta.push_str(lt!(
-                            l,
-                            " · consent declared",
-                            " · consentimento declarado"
-                        ));
+                        meta.push_str(lt!(l, " · consent declared", " · consentimento declarado"));
                     }
                     (m.name.clone(), meta, lt!(l, "AI", "IA"))
                 }
                 None => (
                     lt!(l, "Choose a voice...", "Escolha uma voz...").to_string(),
                     if l.is_pt() {
-                        format!("{} voz(es) instalada(s) — clique para escolher", voices.len())
+                        format!(
+                            "{} voz(es) instalada(s) — clique para escolher",
+                            voices.len()
+                        )
                     } else {
                         format!("{} voice(s) installed — click to choose", voices.len())
                     },
                     "",
                 ),
             };
-            let field_resp =
-                ui_kit::voice_field(ui, ui.available_width(), &name, &meta, tag, self.voice_menu_open);
+            let field_resp = ui_kit::voice_field(
+                ui,
+                ui.available_width(),
+                &name,
+                &meta,
+                tag,
+                self.voice_menu_open,
+            );
             if field_resp.clicked() {
                 self.voice_menu_open = !self.voice_menu_open;
                 self.block_menu_open = false;
@@ -3208,6 +3220,16 @@ impl VoiceChangerApp {
                 .store(noise_suppression, Ordering::Relaxed);
             self.mark_dirty();
         }
+
+        ui.add_space(6.0);
+        ui_kit::hint_text(
+            ui,
+            lt!(
+                l,
+                "Only the noise gate and noise suppression run before the AI voice. Voice effects (pitch, formant, EQ, drive, robot, reverb, gain) are not applied to the AI voice — they stay in Voice effects and come back only if the AI falls back.",
+                "Só o portão de ruído e a supressão de ruído passam antes da voz IA. Os efeitos de voz (tom, formante, EQ, saturação, robô, reverb, ganho) não são aplicados à voz IA — ficam em Efeitos de voz e só voltam se a IA falhar."
+            ),
+        );
 
         // ---- Always-visible engine status, warnings and errors ----
         // Loading strip while the background thread loads the models.
@@ -3654,17 +3676,6 @@ impl VoiceChangerApp {
                     ),
                 );
             }
-            if estimate_dsp_latency_ms(48_000.0, &self.params) > 0.5 {
-                ui_kit::hint_text(
-                    ui,
-                    lt!(
-                        l,
-                        "Tip: pitch/formant effects add latency; use the button above or the Natural preset for the minimum.",
-                        "Dica: os efeitos de pitch/formants adicionam latência; use o botão acima ou o preset Natural para o mínimo."
-                    ),
-                );
-            }
-
             egui::CollapsingHeader::new(
                 egui::RichText::new(lt!(
                     l,
@@ -3716,7 +3727,6 @@ impl VoiceChangerApp {
     }
 
     fn ui_neural(&mut self, ui: &mut egui::Ui) {
-
         let l = self.lang;
         egui::CollapsingHeader::new(lt!(
             l,
@@ -4152,11 +4162,7 @@ impl VoiceChangerApp {
                             // Without VB-Cable the app only plays on speakers: warn right in the header.
                             ui_kit::pill(
                                 ui,
-                                lt!(
-                                    l,
-                                    "⚠ VB-Cable not installed",
-                                    "⚠ VB-Cable não instalado"
-                                ),
+                                lt!(l, "⚠ VB-Cable not installed", "⚠ VB-Cable não instalado"),
                                 egui::Color32::from_rgb(240, 196, 110),
                                 egui::Color32::from_rgba_unmultiplied(240, 182, 74, 26),
                                 egui::Color32::from_rgba_unmultiplied(240, 182, 74, 90),
@@ -4195,7 +4201,11 @@ impl VoiceChangerApp {
         ui_kit::step_header(
             ui,
             "2",
-            lt!(l, "Choose where the sound goes", "Escolha para onde o som vai"),
+            lt!(
+                l,
+                "Choose where the sound goes",
+                "Escolha para onde o som vai"
+            ),
         );
         ui.add_space(8.0);
 
@@ -4212,7 +4222,11 @@ impl VoiceChangerApp {
         let text_plain = ui_kit::fmt(ui_kit::regular(12.0), ui_kit::TEXT_2);
         let text_strong = ui_kit::fmt(ui_kit::semibold(12.0), ui_kit::TEXT_SOFT);
         let mut left_desc = ui_kit::desc_job(card_w - 32.0);
-        left_desc.append(lt!(l, "Plays on: ", "Vai tocar em: "), 0.0, text_plain.clone());
+        left_desc.append(
+            lt!(l, "Plays on: ", "Vai tocar em: "),
+            0.0,
+            text_plain.clone(),
+        );
         left_desc.append(&speaker_target, 0.0, text_strong.clone());
         left_desc.append(
             lt!(
@@ -4251,7 +4265,10 @@ impl VoiceChangerApp {
                     "⚠ Requer o VB-Cable (grátis)"
                 ),
                 0.0,
-                ui_kit::fmt(ui_kit::semibold(12.0), egui::Color32::from_rgb(240, 190, 96)),
+                ui_kit::fmt(
+                    ui_kit::semibold(12.0),
+                    egui::Color32::from_rgb(240, 190, 96),
+                ),
             );
             mic_desc.append(
                 lt!(
@@ -4754,8 +4771,10 @@ impl VoiceChangerApp {
                 bottom: 10,
             })
             .show(ui, |ui| {
-                let (line, _) =
-                    ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
+                let (line, _) = ui.allocate_exact_size(
+                    egui::vec2(ui.available_width(), 1.0),
+                    egui::Sense::hover(),
+                );
                 ui.painter().rect_filled(line, 0.0, ui_kit::LINE);
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
@@ -4828,7 +4847,10 @@ impl VoiceChangerApp {
                         ui.selectable_value(&mut new_selection, Some(name.clone()), name);
                     }
                 });
-            if ui.button(lt!(l, "Refresh list", "Atualizar lista")).clicked() {
+            if ui
+                .button(lt!(l, "Refresh list", "Atualizar lista"))
+                .clicked()
+            {
                 self.refresh_devices();
             }
             if new_selection != self.output_selected {
@@ -5109,9 +5131,7 @@ impl VoiceChangerApp {
                 neural_fallback: stats.is_some_and(|stats| stats.is_fallback()),
                 neural_frames: stats.map(|stats| stats.frames_processed()).unwrap_or(0),
                 neural_avg_inference_ms: stats.and_then(|stats| stats.avg_inference_ms()),
-                neural_underrun_samples: stats
-                    .map(|stats| stats.underrun_samples())
-                    .unwrap_or(0),
+                neural_underrun_samples: stats.map(|stats| stats.underrun_samples()).unwrap_or(0),
                 latency_ms: self.shared.latency_ms(),
                 input_device_latency_ms: self.shared.input_device_latency_ms(),
                 output_device_latency_ms: self.shared.output_device_latency_ms(),
@@ -5155,33 +5175,37 @@ impl VoiceChangerApp {
         let l = self.lang;
         let mut changed = false;
 
-        egui::CollapsingHeader::new(lt!(l, "Voice (pitch and formants)", "Voz (pitch e formantes)"))
-            .default_open(true)
-            .show(ui, |ui| {
-                changed |= ui
-                    .add(
-                        egui::Slider::new(&mut self.params.pitch_semitones, -12.0..=12.0)
-                            .text("Pitch")
-                            .suffix(" st")
-                            .step_by(0.5),
-                    )
-                    .changed();
-                changed |= ui
-                    .add(
-                        egui::Slider::new(&mut self.params.formant_semitones, -12.0..=12.0)
-                            .text(lt!(l, "Formants (timbre)", "Formants (timbre)"))
-                            .suffix(" st")
-                            .step_by(0.5),
-                    )
-                    .changed();
-                ui.small(lt!(
-                    l,
-                    "Pitch changes the tone. Formants change the apparent 'size' of the voice, \
+        egui::CollapsingHeader::new(lt!(
+            l,
+            "Voice (pitch and formants)",
+            "Voz (pitch e formantes)"
+        ))
+        .default_open(true)
+        .show(ui, |ui| {
+            changed |= ui
+                .add(
+                    egui::Slider::new(&mut self.params.pitch_semitones, -12.0..=12.0)
+                        .text("Pitch")
+                        .suffix(" st")
+                        .step_by(0.5),
+                )
+                .changed();
+            changed |= ui
+                .add(
+                    egui::Slider::new(&mut self.params.formant_semitones, -12.0..=12.0)
+                        .text(lt!(l, "Formants (timbre)", "Formants (timbre)"))
+                        .suffix(" st")
+                        .step_by(0.5),
+                )
+                .changed();
+            ui.small(lt!(
+                l,
+                "Pitch changes the tone. Formants change the apparent 'size' of the voice, \
                      independently (e.g. pitch +4 and formants +2).",
-                    "Pitch muda o tom. Formants mudam o 'tamanho' aparente da voz, \
+                "Pitch muda o tom. Formants mudam o 'tamanho' aparente da voz, \
                      de forma independente (ex.: pitch +4 e formants +2)."
-                ));
-            });
+            ));
+        });
 
         egui::CollapsingHeader::new("Gate").show(ui, |ui| {
             changed |= ui
@@ -5322,8 +5346,7 @@ impl VoiceChangerApp {
         // Avoid enumerating audio devices while streams are open (or being
         // opened): device enumeration can briefly disturb some Windows audio
         // drivers.
-        if !self.is_engine_active()
-            && self.last_device_refresh.elapsed() >= DEVICE_REFRESH_INTERVAL
+        if !self.is_engine_active() && self.last_device_refresh.elapsed() >= DEVICE_REFRESH_INTERVAL
         {
             self.refresh_devices();
         }
@@ -5532,7 +5555,10 @@ mod tests {
             "neural_frames: 42",
             "neural_avg_inference_ms: 77.4",
         ] {
-            assert!(running.contains(needle), "missing {needle:?} in:\n{running}");
+            assert!(
+                running.contains(needle),
+                "missing {needle:?} in:\n{running}"
+            );
         }
         assert!(!running.contains("engine: off"));
         assert!(!running.contains('\u{fffd}'));
@@ -5562,8 +5588,14 @@ mod tests {
         assert!((attack_fraction - 0.632).abs() < 0.01, "{attack_fraction}");
         let release = gate_meter_step(-20.0, -120.0, 0.03);
         let release_fraction = (release + 120.0) / 100.0;
-        assert!((release_fraction - 0.887).abs() < 0.01, "{release_fraction}");
-        assert!(release > attack.max(-100.0), "release must trail the attack");
+        assert!(
+            (release_fraction - 0.887).abs() < 0.01,
+            "{release_fraction}"
+        );
+        assert!(
+            release > attack.max(-100.0),
+            "release must trail the attack"
+        );
         // Zero elapsed time never moves the reading; long silence settles at -120.
         assert_eq!(gate_meter_step(-35.0, -10.0, 0.0), -35.0);
         let settled = (0..200).fold(-30.0_f32, |db, _| gate_meter_step(db, -120.0, 0.05));
@@ -5590,8 +5622,14 @@ mod tests {
             );
         }
         // ONNX generators are installed directly, without converting.
-        assert_eq!(converter_file_kind(Path::new("voice.onnx")), ConverterFileKind::Onnx);
-        assert_eq!(converter_file_kind(Path::new("VOICE.ONNX")), ConverterFileKind::Onnx);
+        assert_eq!(
+            converter_file_kind(Path::new("voice.onnx")),
+            ConverterFileKind::Onnx
+        );
+        assert_eq!(
+            converter_file_kind(Path::new("VOICE.ONNX")),
+            ConverterFileKind::Onnx
+        );
         // Safetensors gets its own explanation instead of a generic error.
         assert_eq!(
             converter_file_kind(Path::new("voice.safetensors")),
