@@ -78,6 +78,12 @@ pub struct RvcManifest {
     /// folder is detected automatically (`added_*` preferred).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub index_file: Option<String>,
+    /// Optional target speaking f0 of this voice in Hz. Automatic pitch
+    /// (when enabled) shifts the speaker's median voiced f0 towards this
+    /// value; `None` uses [`crate::pitch::DEFAULT_TARGET_F0_HZ`] (210 Hz).
+    /// Set it explicitly to tune a voice; it is never inferred from the name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_f0: Option<f32>,
 }
 
 impl Default for RvcManifest {
@@ -94,6 +100,7 @@ impl Default for RvcManifest {
             f0: true,
             generator_file: "generator.onnx".to_string(),
             index_file: None,
+            target_f0: None,
         }
     }
 }
@@ -170,7 +177,24 @@ impl RvcManifest {
                 "index_file must be a plain .index file name inside the model folder",
             ));
         }
+        if let Some(target_f0) = self.target_f0
+            && !(target_f0.is_finite()
+                && (crate::pitch::MIN_TARGET_F0_HZ..=crate::pitch::MAX_TARGET_F0_HZ)
+                    .contains(&target_f0))
+        {
+            return Err(RvcError::new(format!(
+                "invalid target_f0 {target_f0}: expected Hz in {}..={}",
+                crate::pitch::MIN_TARGET_F0_HZ,
+                crate::pitch::MAX_TARGET_F0_HZ
+            )));
+        }
         Ok(())
+    }
+
+    /// Effective automatic-pitch target of this voice: `target_f0` when set,
+    /// otherwise the default 210 Hz.
+    pub fn effective_target_f0(&self) -> f32 {
+        crate::pitch::sanitize_target_f0(self.target_f0)
     }
 }
 
@@ -239,6 +263,9 @@ pub struct RvcPipeline {
     /// 4th-order Butterworth noise filter (100 Hz high-pass + 7.6 kHz low-pass)
     /// on the 16 kHz input before ContentVec/RMVPE.
     noise_filter: bool,
+    /// Raw (untransposed) RMVPE f0 frames of the most recent conversion, at
+    /// 100 fps (`0.0` = unvoiced). Used by automatic pitch tracking.
+    last_f0: Vec<f32>,
 }
 
 impl RvcPipeline {
@@ -317,7 +344,14 @@ impl RvcPipeline {
             level_match: LevelMatch::default(),
             rms_mix_rate: 1.0,
             noise_filter: false,
+            last_f0: Vec::new(),
         })
+    }
+
+    /// Raw RMVPE f0 frames (Hz, `0.0` = unvoiced, 100 fps) of the most recent
+    /// conversion, before transposition. Empty before the first conversion.
+    pub fn last_f0(&self) -> &[f32] {
+        &self.last_f0
     }
 
     pub fn manifest(&self) -> &RvcManifest {
@@ -524,6 +558,9 @@ impl RvcPipeline {
         // ContentVec frames.
         let prep_start = Instant::now();
         let offset = f0_all.len() - t_frames;
+        self.last_f0.clear();
+        self.last_f0
+            .extend_from_slice(&f0_all[offset..offset + t_frames]);
         let transpose = 2.0_f32.powf(transpose_semitones / 12.0);
         let mut pitch = Vec::with_capacity(t_frames);
         let mut pitchf = Vec::with_capacity(t_frames);
@@ -675,6 +712,37 @@ mod tests {
         assert!(manifest.validate().is_err());
         manifest.generator_file = "voice.onnx".into();
         manifest.validate().unwrap();
+
+        // Optional per-voice target f0: absent means the 210 Hz default.
+        assert_eq!(manifest.target_f0, None);
+        assert_eq!(manifest.effective_target_f0(), 210.0);
+        manifest.target_f0 = Some(240.0);
+        manifest.validate().unwrap();
+        assert_eq!(manifest.effective_target_f0(), 240.0);
+        for bad in [0.0, -100.0, 20.0, 5000.0, f32::NAN, f32::INFINITY] {
+            manifest.target_f0 = Some(bad);
+            assert!(
+                manifest.validate().is_err(),
+                "target_f0 {bad} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn manifest_target_f0_round_trips_and_is_optional_in_json() {
+        let manifest = valid_manifest();
+        let json = serde_json::to_string(&manifest).unwrap();
+        assert!(!json.contains("target_f0"), "None is omitted: {json}");
+        let parsed: RvcManifest = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed.target_f0, None);
+        let with_target = RvcManifest {
+            target_f0: Some(235.0),
+            ..manifest
+        };
+        let json = serde_json::to_string(&with_target).unwrap();
+        assert!(json.contains("\"target_f0\":235.0"), "{json}");
+        let parsed: RvcManifest = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed.target_f0, Some(235.0));
     }
 
     #[test]

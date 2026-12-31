@@ -293,7 +293,13 @@ pub struct AppSettings {
     /// RVC voice pack id chosen by the user (`None` = no RVC voice).
     pub rvc_model: Option<String>,
     /// Pitch transposition for the RVC voice (`f0_up_key`), in semitones.
+    /// With automatic pitch on it acts as a manual offset.
     pub rvc_transpose: f32,
+    /// Automatic pitch matching for the RVC voice: tracks the speaker's
+    /// median f0 and shifts it towards the voice's target f0. `None` (older
+    /// settings) means on when the Pitch slider was never moved
+    /// (`rvc_transpose == 0`), off when the user already chose a transposition.
+    pub rvc_auto_pitch: Option<bool>,
     /// RVC streaming chunk duration in milliseconds (`None` = default 300 ms).
     pub rvc_chunk_ms: Option<u32>,
     /// FAISS retrieval blend for RVC voices with a `.index` file, 0..=1
@@ -754,6 +760,7 @@ mod tests {
             neural_model: Some("demo".to_string()),
             rvc_model: Some("woman1".to_string()),
             rvc_transpose: 3.0,
+            rvc_auto_pitch: Some(false),
             rvc_chunk_ms: Some(500),
             rvc_index_rate: Some(0.5),
             rvc_protect: Some(0.33),
@@ -786,6 +793,7 @@ mod tests {
         assert_eq!(loaded.window_size, Some([900.0, 1000.0]));
         assert_eq!(loaded.window_pos, Some([120.0, 80.0]));
         assert_eq!(loaded.rvc_transpose, 3.0);
+        assert_eq!(loaded.rvc_auto_pitch, Some(false));
         assert_eq!(loaded.rvc_chunk_ms, Some(500));
         assert_eq!(loaded.rvc_index_rate, Some(0.5));
         assert_eq!(loaded.rvc_protect, Some(0.33));
@@ -814,6 +822,7 @@ mod tests {
         assert_eq!(loaded.window_pos, None);
         assert_eq!(loaded.close_to_tray, None);
         assert_eq!(loaded.rvc_index_rate, None);
+        assert_eq!(loaded.rvc_auto_pitch, None);
         assert_eq!(loaded.rvc_protect, None);
         assert_eq!(loaded.rvc_level_match, None);
         assert_eq!(loaded.rvc_noise_filter, None);

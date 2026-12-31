@@ -59,6 +59,7 @@ use vc_neural::{NeuralError, NeuralStats, NeuralStream};
 use vc_ort::Backend;
 
 use crate::faiss::{DEFAULT_INDEX_RATE, DEFAULT_PROTECT};
+use crate::pitch::{AutoPitch, sanitize_target_f0};
 use crate::{RvcError, RvcManifest, RvcPipeline};
 
 /// Default chunk duration for the real-time RVC stage (milliseconds).
@@ -181,12 +182,7 @@ pub fn stream_plan(chunk_ms: u32, engine_rate: u32) -> StreamPlan {
 ///
 /// Ties prefer the smallest delay (`>` with a small epsilon), which minimizes
 /// the timing slip for periodic voiced sounds.
-pub fn best_alignment(
-    prev: &[f32],
-    converted: &[f32],
-    h: usize,
-    max_shift: usize,
-) -> (usize, f32) {
+pub fn best_alignment(prev: &[f32], converted: &[f32], h: usize, max_shift: usize) -> (usize, f32) {
     let l = prev.len();
     if l == 0 {
         return (0, 0.0);
@@ -309,7 +305,8 @@ impl StreamProcessor {
         self.extended[..h + l].copy_from_slice(&self.input_tail);
         self.extended[h + l..].copy_from_slice(frame);
         // Next input tail: the last H + L samples of this extended window.
-        self.input_tail.copy_from_slice(&self.extended[c..c + h + l]);
+        self.input_tail
+            .copy_from_slice(&self.extended[c..c + h + l]);
 
         let out = convert(&self.extended)?;
         let copied = out.len().min(window);
@@ -371,6 +368,10 @@ pub struct RvcStreamOptions {
     /// Enables the RVC input noise filter (100 Hz high-pass + 7.6 kHz low-pass
     /// on the 16 kHz input before ContentVec/RMVPE).
     pub noise_filter: bool,
+    /// Automatic pitch matching: track the speaker's median voiced f0 and
+    /// shift it towards the voice's `target_f0` (default 210 Hz), on top of
+    /// `transpose_semitones` (which stays as a manual offset). On by default.
+    pub auto_pitch: bool,
 }
 
 impl RvcStreamOptions {
@@ -384,6 +385,7 @@ impl RvcStreamOptions {
             protect: DEFAULT_PROTECT,
             rms_mix_rate: 1.0,
             noise_filter: false,
+            auto_pitch: true,
         }
     }
 }
@@ -397,6 +399,46 @@ pub struct RvcStreamControl {
     pub protect: ProtectHandle,
     pub rms_mix: RmsMixHandle,
     pub noise_filter: NoiseFilterHandle,
+    /// Automatic pitch matching (on by default; see [`AutoPitchHandle`]).
+    pub auto_pitch: AutoPitchHandle,
+    /// Live values of the automatic pitch tracker for the UI.
+    pub auto_pitch_status: AutoPitchStatus,
+}
+
+/// Live read-only values of the automatic pitch tracker: the speaker's
+/// smoothed median f0 and the automatic shift currently applied (semitones).
+#[derive(Clone, Debug)]
+pub struct AutoPitchStatus {
+    detected_f0_bits: Arc<AtomicU32>,
+    shift_bits: Arc<AtomicU32>,
+}
+
+impl AutoPitchStatus {
+    fn new() -> Self {
+        Self {
+            detected_f0_bits: Arc::new(AtomicU32::new(0)),
+            shift_bits: Arc::new(AtomicU32::new(0.0_f32.to_bits())),
+        }
+    }
+
+    fn publish(&self, f0_hz: Option<f32>, shift_semitones: f32) {
+        self.detected_f0_bits
+            .store(f0_hz.unwrap_or(0.0).to_bits(), Ordering::Relaxed);
+        self.shift_bits
+            .store(shift_semitones.to_bits(), Ordering::Relaxed);
+    }
+
+    /// Smoothed speaker f0 estimate in Hz, or `None` until voiced speech was
+    /// heard (or while automatic pitch is off).
+    pub fn detected_f0_hz(&self) -> Option<f32> {
+        let hz = f32::from_bits(self.detected_f0_bits.load(Ordering::Relaxed));
+        (hz > 0.0).then_some(hz)
+    }
+
+    /// Automatic shift currently applied, in semitones.
+    pub fn shift_semitones(&self) -> f32 {
+        f32::from_bits(self.shift_bits.load(Ordering::Relaxed))
+    }
 }
 
 /// Loads the RVC voice pack + shared models and spawns a real-time streaming
@@ -427,6 +469,7 @@ pub fn spawn_rvc_stream(
         RvcPipeline::load_from_pack(&options.model_dir, &options.shared_dir, Backend::Auto)?;
     let backend_name = pipeline.backend_name().to_string();
     let name = manifest.name.clone();
+    let target_f0_hz = sanitize_target_f0(manifest.target_f0);
 
     let plan = stream_plan(options.chunk_ms, engine_rate);
     // Live-adjustable transposition: the worker reads it once per chunk, so
@@ -444,6 +487,12 @@ pub fn spawn_rvc_stream(
     let worker_rms_mix = Arc::clone(&rms_mix_ctrl);
     let noise_filter_ctrl = noise_filter_handle(options.noise_filter);
     let worker_noise_filter = Arc::clone(&noise_filter_ctrl);
+    // Live-adjustable automatic pitch matching (target comes from rvc.json).
+    let auto_pitch_ctrl = auto_pitch_handle(options.auto_pitch);
+    let worker_auto_pitch = Arc::clone(&auto_pitch_ctrl);
+    let auto_pitch_status = AutoPitchStatus::new();
+    let worker_auto_status = auto_pitch_status.clone();
+    let mut auto_pitch = AutoPitch::new(target_f0_hz);
     pipeline.set_index_rate(options.index_rate);
     pipeline.set_protect(options.protect);
     pipeline.set_rms_mix_rate(options.rms_mix_rate);
@@ -467,7 +516,14 @@ pub fn spawn_rvc_stream(
     // output discarded only when no inference time is known yet.
     let mut recent_inference_ms: f32 = 0.0;
     let processor = move |frame: &mut [f32], _stats: &NeuralStats| -> Result<(), NeuralError> {
-        let transpose = f32::from_bits(worker_transpose.load(Ordering::Relaxed));
+        let manual_transpose = f32::from_bits(worker_transpose.load(Ordering::Relaxed));
+        let auto_on = worker_auto_pitch.load(Ordering::Relaxed);
+        // The manual slider stays an offset on top of the automatic shift.
+        let transpose = if auto_on {
+            (manual_transpose + auto_pitch.shift_semitones()).clamp(-24.0, 24.0)
+        } else {
+            manual_transpose
+        };
         pipeline.set_index_rate(f32::from_bits(worker_index_rate.load(Ordering::Relaxed)));
         pipeline.set_protect(f32::from_bits(worker_protect.load(Ordering::Relaxed)));
         pipeline.set_rms_mix_rate(f32::from_bits(worker_rms_mix.load(Ordering::Relaxed)));
@@ -501,6 +557,14 @@ pub fn spawn_rvc_stream(
                 }
                 let start = Instant::now();
                 let out = pipeline.convert(window, engine_rate, transpose)?;
+                if auto_on {
+                    // Feed the raw RMVPE f0 frames of this window (100 fps) to
+                    // the slow automatic pitch matcher; the shift applies from
+                    // the next chunk and glides instead of jumping.
+                    auto_pitch.update(pipeline.last_f0(), 0.01);
+                    worker_auto_status
+                        .publish(auto_pitch.estimate_hz(), auto_pitch.shift_semitones());
+                }
                 let ms = start.elapsed().as_secs_f32() * 1000.0;
                 // Smooth estimate for pacing silent frames: it tracks a real
                 // change on a slow/fast machine, but a single slow spike does
@@ -538,6 +602,8 @@ pub fn spawn_rvc_stream(
             protect: protect_ctrl,
             rms_mix: rms_mix_ctrl,
             noise_filter: noise_filter_ctrl,
+            auto_pitch: auto_pitch_ctrl,
+            auto_pitch_status,
         },
     ))
 }
@@ -550,13 +616,18 @@ pub type TransposeHandle = Arc<AtomicU32>;
 /// Creates a [`TransposeHandle`] for a starting transposition (clamped to
 /// -24..=24 semitones; non-finite values become 0).
 pub fn transpose_handle(transpose_semitones: f32) -> TransposeHandle {
-    Arc::new(AtomicU32::new(clamp_transpose(transpose_semitones).to_bits()))
+    Arc::new(AtomicU32::new(
+        clamp_transpose(transpose_semitones).to_bits(),
+    ))
 }
 
 /// Updates a [`TransposeHandle`]; the worker picks the new value up on its
 /// next chunk.
 pub fn set_transpose(handle: &TransposeHandle, transpose_semitones: f32) {
-    handle.store(clamp_transpose(transpose_semitones).to_bits(), Ordering::Relaxed);
+    handle.store(
+        clamp_transpose(transpose_semitones).to_bits(),
+        Ordering::Relaxed,
+    );
 }
 
 /// Current transposition stored in a [`TransposeHandle`].
@@ -675,6 +746,25 @@ pub fn noise_filter(handle: &NoiseFilterHandle) -> bool {
     handle.load(Ordering::Relaxed)
 }
 
+/// Shared switch for automatic pitch matching (shift the speaker's median f0
+/// towards the voice's `target_f0`; the manual transpose stays an offset).
+pub type AutoPitchHandle = Arc<AtomicBool>;
+
+/// Creates a [`AutoPitchHandle`] (on by default in [`RvcStreamOptions::new`]).
+pub fn auto_pitch_handle(enabled: bool) -> AutoPitchHandle {
+    Arc::new(AtomicBool::new(enabled))
+}
+
+/// Updates an [`AutoPitchHandle`]; the worker picks it up on its next chunk.
+pub fn set_auto_pitch(handle: &AutoPitchHandle, enabled: bool) {
+    handle.store(enabled, Ordering::Relaxed);
+}
+
+/// Current automatic pitch switch stored in a [`AutoPitchHandle`].
+pub fn auto_pitch(handle: &AutoPitchHandle) -> bool {
+    handle.load(Ordering::Relaxed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -695,6 +785,23 @@ mod tests {
         assert_eq!(options.protect, 0.5);
         assert_eq!(options.rms_mix_rate, 1.0);
         assert!(!options.noise_filter);
+        assert!(options.auto_pitch, "automatic pitch is on by default");
+    }
+
+    #[test]
+    fn auto_pitch_handle_toggles_and_status_starts_empty() {
+        let handle = auto_pitch_handle(true);
+        assert!(auto_pitch(&handle));
+        set_auto_pitch(&handle, false);
+        assert!(!auto_pitch(&handle));
+        let status = AutoPitchStatus::new();
+        assert_eq!(status.detected_f0_hz(), None);
+        assert_eq!(status.shift_semitones(), 0.0);
+        status.publish(Some(112.5), 10.75);
+        assert_eq!(status.detected_f0_hz(), Some(112.5));
+        assert_eq!(status.shift_semitones(), 10.75);
+        status.publish(None, 0.0);
+        assert_eq!(status.detected_f0_hz(), None);
     }
 
     #[test]
@@ -1019,9 +1126,7 @@ mod tests {
             .collect();
         assert!(is_silent_window(&hiss));
         // A quiet audible tone (~ -37 dBFS RMS) is not silence.
-        let tone: Vec<f32> = (0..4800)
-            .map(|i| 0.02 * (i as f32 * 0.1).sin())
-            .collect();
+        let tone: Vec<f32> = (0..4800).map(|i| 0.02 * (i as f32 * 0.1).sin()).collect();
         assert!(!is_silent_window(&tone));
     }
 

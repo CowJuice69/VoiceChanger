@@ -99,8 +99,7 @@ pub fn download_and_extract_pack(
         return Err("the converter pack is not configured in this build".to_string());
     }
     let dir = pack_dir(data_dir);
-    fs::create_dir_all(&dir)
-        .map_err(|err| format!("could not create {}: {err}", dir.display()))?;
+    fs::create_dir_all(&dir).map_err(|err| format!("could not create {}: {err}", dir.display()))?;
     let _ = fs::remove_file(dir.join(INSTALLED_MARKER));
     let zip_path = pack_zip_path(data_dir);
     let is_cancelled = || cancel.load(Ordering::Relaxed);
@@ -153,7 +152,8 @@ fn extract_zip(zip_path: &Path, dest: &Path, cancel: &AtomicBool) -> Result<bool
     if cancel.load(Ordering::Relaxed) {
         return Ok(false);
     }
-    let file = File::open(zip_path).map_err(|err| format!("could not open the converter pack: {err}"))?;
+    let file =
+        File::open(zip_path).map_err(|err| format!("could not open the converter pack: {err}"))?;
     let mut archive = zip::ZipArchive::new(BufReader::new(file))
         .map_err(|err| format!("invalid converter pack zip: {err}"))?;
     for index in 0..archive.len() {
@@ -328,6 +328,7 @@ pub fn manifest_from_meta(
         f0: true,
         generator_file: "generator.onnx".to_string(),
         index_file: None,
+        target_f0: None,
     };
     manifest.validate().map_err(|err| err.to_string())?;
     Ok(manifest)
@@ -358,6 +359,7 @@ pub fn manifest_for_onnx(
         f0: true,
         generator_file: "generator.onnx".to_string(),
         index_file: None,
+        target_f0: None,
     };
     manifest.validate().map_err(|err| err.to_string())?;
     Ok(manifest)
@@ -454,8 +456,9 @@ pub fn install_voice(
         fs::write(dir.join(vc_rvc::RVC_MANIFEST_FILE), json)
             .map_err(|err| format!("could not write rvc.json: {err}"))?;
         if let (Some(index_path), Some(index_name)) = (index_source, index_name.as_deref()) {
-            fs::copy(index_path, dir.join(index_name))
-                .map_err(|err| format!("could not copy the FAISS index into the voice folder: {err}"))?;
+            fs::copy(index_path, dir.join(index_name)).map_err(|err| {
+                format!("could not copy the FAISS index into the voice folder: {err}")
+            })?;
         }
         Ok(())
     })();
@@ -499,10 +502,30 @@ mod tests {
         .unwrap();
         assert_eq!(meta40.sample_rate, 40000);
         // v1, nono, wrong rate and wrong hop are rejected.
-        assert!(ConvertMeta::from_json(r#"{"version":"v1","f0":true,"sample_rate":40000,"hop_length":400,"speakers":1}"#).is_err());
-        assert!(ConvertMeta::from_json(r#"{"version":"v2","f0":false,"sample_rate":40000,"hop_length":400,"speakers":1}"#).is_err());
-        assert!(ConvertMeta::from_json(r#"{"version":"v2","f0":true,"sample_rate":32000,"hop_length":320,"speakers":1}"#).is_err());
-        assert!(ConvertMeta::from_json(r#"{"version":"v2","f0":true,"sample_rate":48000,"hop_length":400,"speakers":1}"#).is_err());
+        assert!(
+            ConvertMeta::from_json(
+                r#"{"version":"v1","f0":true,"sample_rate":40000,"hop_length":400,"speakers":1}"#
+            )
+            .is_err()
+        );
+        assert!(
+            ConvertMeta::from_json(
+                r#"{"version":"v2","f0":false,"sample_rate":40000,"hop_length":400,"speakers":1}"#
+            )
+            .is_err()
+        );
+        assert!(
+            ConvertMeta::from_json(
+                r#"{"version":"v2","f0":true,"sample_rate":32000,"hop_length":320,"speakers":1}"#
+            )
+            .is_err()
+        );
+        assert!(
+            ConvertMeta::from_json(
+                r#"{"version":"v2","f0":true,"sample_rate":48000,"hop_length":400,"speakers":1}"#
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -555,7 +578,10 @@ mod tests {
             install_voice(&root, "My Voice!", &fake_onnx, &manifest, Some(&index_src)).unwrap();
         assert_eq!(id2, "my-voice-2");
         let dir2 = root.join("rvc").join("my-voice-2");
-        assert_eq!(fs::read(dir2.join("added_IVF4_Flat_nprobe_1_my_voice.index")).unwrap(), b"index-bytes");
+        assert_eq!(
+            fs::read(dir2.join("added_IVF4_Flat_nprobe_1_my_voice.index")).unwrap(),
+            b"index-bytes"
+        );
         let stored2 = vc_rvc::RvcManifest::load(&dir2).unwrap();
         assert_eq!(
             stored2.index_file.as_deref(),
@@ -565,7 +591,12 @@ mod tests {
         // A third voice with the same name gets another suffix instead of overwriting.
         let id3 = install_voice(&root, "My Voice!", &fake_onnx, &manifest, None).unwrap();
         assert_eq!(id3, "my-voice-3");
-        assert!(root.join("rvc").join("my-voice-3").join("rvc.json").is_file());
+        assert!(
+            root.join("rvc")
+                .join("my-voice-3")
+                .join("rvc.json")
+                .is_file()
+        );
 
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&src_dir);
@@ -605,7 +636,10 @@ mod tests {
         let dest = dir.join("out");
         let cancel = AtomicBool::new(false);
         assert!(extract_zip(&zip_path, &dest, &cancel).unwrap());
-        assert_eq!(fs::read(dest.join("python").join("python.exe")).unwrap(), b"exe");
+        assert_eq!(
+            fs::read(dest.join("python").join("python.exe")).unwrap(),
+            b"exe"
+        );
         assert_eq!(fs::read(dest.join("convert_pth.py")).unwrap(), b"script");
 
         // A cancelled extraction stops before writing anything and reports it.
@@ -639,7 +673,8 @@ mod tests {
         // An already-cancelled download returns immediately without network.
         let cancel = AtomicBool::new(true);
         let mut called = false;
-        let outcome = download_and_extract_pack(&dir, &cancel, &mut |_, _, _| called = true).unwrap();
+        let outcome =
+            download_and_extract_pack(&dir, &cancel, &mut |_, _, _| called = true).unwrap();
         assert_eq!(outcome, PackDownloadOutcome::Cancelled);
         assert!(!called);
         assert!(part.exists());
@@ -681,7 +716,10 @@ mod tests {
             error_from_output(err, "").as_deref(),
             Some("this model has no pitch input (f0)")
         );
-        assert_eq!(error_from_output("", "last line\n").as_deref(), Some("last line"));
+        assert_eq!(
+            error_from_output("", "last line\n").as_deref(),
+            Some("last line")
+        );
         assert_eq!(error_from_output("", "  \n"), None);
     }
 }

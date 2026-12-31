@@ -312,6 +312,24 @@ impl AudioEngine {
             vc_rvc::set_noise_filter(&control.noise_filter, enabled);
         }
     }
+
+    /// Turns automatic pitch matching on/off live from the next chunk.
+    pub fn set_rvc_auto_pitch(&self, enabled: bool) {
+        if let Some(control) = &self.rvc_control {
+            vc_rvc::set_auto_pitch(&control.auto_pitch, enabled);
+        }
+    }
+
+    /// Live automatic-pitch readout when an RVC voice is active:
+    /// `(detected speaker f0 in Hz, automatic shift in semitones)`.
+    pub fn rvc_auto_pitch_status(&self) -> Option<(Option<f32>, f32)> {
+        self.rvc_control.as_ref().map(|control| {
+            (
+                control.auto_pitch_status.detected_f0_hz(),
+                control.auto_pitch_status.shift_semitones(),
+            )
+        })
+    }
 }
 
 /// Options for the real-time RVC voice stage.
@@ -335,6 +353,10 @@ pub struct RvcEngineOptions {
     pub rms_mix_rate: f32,
     /// Enables the RVC input noise filter (100 Hz high-pass + 7.6 kHz low-pass).
     pub noise_filter: bool,
+    /// Automatic pitch matching: shifts the speaker's median voiced f0
+    /// towards the voice's `target_f0` (default 210 Hz); the manual transpose
+    /// stays as an offset.
+    pub auto_pitch: bool,
 }
 
 /// Options for opening the audio engine.
@@ -480,6 +502,7 @@ impl AudioEngine {
                 protect: rvc.protect,
                 rms_mix_rate: rvc.rms_mix_rate,
                 noise_filter: rvc.noise_filter,
+                auto_pitch: rvc.auto_pitch,
             };
             match vc_rvc::spawn_rvc_stream(&stream_options, input_config.sample_rate) {
                 Ok((stream, control)) => {

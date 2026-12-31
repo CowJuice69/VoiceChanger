@@ -65,6 +65,9 @@ fn main() {
                 .get(pos + 8)
                 .and_then(|value| value.parse().ok())
                 .unwrap_or(vc_rvc::DEFAULT_PROTECT),
+            // The probe measures the explicit transpose only, without the
+            // automatic pitch shift.
+            auto_pitch: false,
         });
 
     let models_root = std::env::temp_dir().join(format!("vc-probe-models-{}", std::process::id()));
@@ -223,10 +226,7 @@ fn main() {
             "Estimated total latency (callbacks + DSP + neural block/cushion + inference + device buffers): {median:.0} ms"
         );
     }
-    println!(
-        "Input peak: {:.1} dBFS",
-        peak_dbfs(shared.input_peak())
-    );
+    println!("Input peak: {:.1} dBFS", peak_dbfs(shared.input_peak()));
     drop(engine);
 
     if use_neural {

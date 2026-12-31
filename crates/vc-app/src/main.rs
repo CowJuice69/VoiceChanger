@@ -572,6 +572,9 @@ struct VoiceChangerApp {
     rvc_models: Vec<vc_rvc::RvcModelEntry>,
     rvc_selected: Option<String>,
     rvc_transpose: f32,
+    /// Automatic pitch matching for the RVC voice (on by default unless the
+    /// user already set a custom transposition).
+    rvc_auto_pitch: bool,
     rvc_chunk_ms: Option<u32>,
     /// FAISS retrieval blend for RVC voices with an `.index` (0..=1).
     rvc_index_rate: f32,
@@ -688,6 +691,11 @@ impl VoiceChangerApp {
         let base_ready = false;
         let rvc_models = vc_rvc::discover_rvc_models(&models_root);
         let rvc_transpose = settings.rvc_transpose.clamp(-12.0, 12.0);
+        // Automatic pitch: on by default for settings saved before the option
+        // existed, unless the user had already moved the Pitch slider.
+        let rvc_auto_pitch = settings
+            .rvc_auto_pitch
+            .unwrap_or(rvc_transpose.abs() < 0.05);
         let rvc_chunk_ms = settings
             .rvc_chunk_ms
             .map(|ms| ms.clamp(vc_rvc::MIN_CHUNK_MS, vc_rvc::MAX_CHUNK_MS));
@@ -814,6 +822,7 @@ impl VoiceChangerApp {
             rvc_models,
             rvc_selected,
             rvc_transpose,
+            rvc_auto_pitch,
             rvc_chunk_ms,
             rvc_index_rate,
             rvc_protect,
@@ -885,6 +894,7 @@ impl VoiceChangerApp {
             neural_model: self.neural_selected.clone(),
             rvc_model: self.rvc_selected.clone(),
             rvc_transpose: self.rvc_transpose,
+            rvc_auto_pitch: Some(self.rvc_auto_pitch),
             rvc_chunk_ms: self.rvc_chunk_ms,
             rvc_index_rate: Some(self.rvc_index_rate),
             rvc_protect: Some(self.rvc_protect),
@@ -1377,6 +1387,7 @@ impl VoiceChangerApp {
                     protect: self.rvc_protect,
                     rms_mix_rate: 1.0 - self.rvc_level_match,
                     noise_filter: self.rvc_noise_filter,
+                    auto_pitch: self.rvc_auto_pitch,
                 });
             (None, rvc)
         } else {
@@ -3131,8 +3142,8 @@ impl VoiceChangerApp {
                 )
                 .on_hover_text(lt!(
                     l,
-                    "Pitch transposition in semitones (RVC f0_up_key). Applies from the next block without reloading the models.",
-                    "Transposição de tom em semitons (f0_up_key do RVC). Aplica-se a partir do próximo bloco sem recarregar os modelos."
+                    "Pitch offset in semitones (RVC f0_up_key). With Automatic pitch on it is added to the automatic shift; off, it is the whole transposition. Applies from the next block without reloading the models.",
+                    "Desvio de tom em semitons (f0_up_key do RVC). Com o Tom automático ligado é somado ao deslocamento automático; desligado, é a transposição inteira. Aplica-se a partir do próximo bloco sem recarregar os modelos."
                 ))
             },
         );
@@ -3182,6 +3193,55 @@ impl VoiceChangerApp {
             } else if self.engine_start_rx.is_some() && self.engine_starting_ai {
                 // A pending load captured the old value; restart it in the
                 // background (non-blocking).
+                self.restart_engine_if_running();
+            }
+        }
+
+        // Automatic pitch: shifts the speaker's median f0 (RMVPE) towards the
+        // voice's target f0; the Pitch slider above remains a manual offset.
+        ui.add_space(4.0);
+        let target_f0 = manifest.effective_target_f0();
+        let mut auto_pitch = self.rvc_auto_pitch;
+        let auto_pitch_shown = auto_pitch;
+        let auto_status = self
+            .engine
+            .as_ref()
+            .and_then(|engine| engine.rvc_auto_pitch_status());
+        ui_kit::three_column_row(
+            ui,
+            |ui| {
+                ui.checkbox(
+                    &mut auto_pitch,
+                    lt!(l, "Automatic pitch", "Tom automático"),
+                )
+                .on_hover_text(lt!(
+                    l,
+                    "Tracks your median speaking pitch (RMVPE) slowly and shifts it towards this voice's target f0, so a low voice is not sent to a high model at a creaky pitch. The Pitch slider stays as a manual offset. Applies from the next block; turn off to use only the manual transposition.",
+                    "Acompanha lentamente a sua mediana de fala (RMVPE) e desloca-a para o f0 alvo desta voz, para uma voz grave não chegar ao modelo agudo com um tom rangente. O slider de Tom fica como desvio manual. Aplica-se a partir do próximo bloco; desligue para usar só a transposição manual."
+                ));
+            },
+            |ui, _width| {
+                let text = match (auto_pitch_shown, auto_status) {
+                    (true, Some((Some(f0), shift))) => {
+                        format!("{f0:.0} Hz → {target_f0:.0} Hz ({shift:+.1} st)")
+                    }
+                    (true, _) => lf!(l, "target {target_f0:.0} Hz", "alvo {target_f0:.0} Hz"),
+                    (false, _) => lf!(
+                        l,
+                        "off · target {target_f0:.0} Hz",
+                        "desligado · alvo {target_f0:.0} Hz"
+                    ),
+                };
+                ui_kit::hint_text(ui, &text);
+            },
+            |_ui| {},
+        );
+        if auto_pitch != self.rvc_auto_pitch {
+            self.rvc_auto_pitch = auto_pitch;
+            self.mark_dirty();
+            if let Some(engine) = &self.engine {
+                engine.set_rvc_auto_pitch(auto_pitch);
+            } else if self.engine_start_rx.is_some() && self.engine_starting_ai {
                 self.restart_engine_if_running();
             }
         }
