@@ -95,8 +95,16 @@ fn saved_window_pos(pos: Option<[f32; 2]>) -> Option<egui::Pos2> {
 }
 
 fn main() -> eframe::Result {
+    let data_dir = default_data_dir();
+    let settings = load_settings(&data_dir);
+    let ui_lang = Lang::from_code(settings.language.as_deref());
+
     // Single-instance guard: a second launch brings the existing window
     // forward and exits instead of opening a second microphone/output engine.
+    // Only another `voicechanger.exe` process with the exact window title is
+    // matched (never an Explorer folder or another program with that title).
+    // If that instance has no window to bring forward, tell the user instead
+    // of exiting silently.
     // The updater starts the new executable with `--restarted-by-update`: it
     // waits briefly for the old process to exit and release the mutex, then
     // becomes the primary instance (never quits itself).
@@ -113,15 +121,15 @@ fn main() -> eframe::Result {
         match single_instance::acquire() {
             single_instance::Acquire::Primary(guard) => instance_guard = Some(guard),
             single_instance::Acquire::AlreadyRunning => {
-                single_instance::bring_existing_window_forward();
+                if !single_instance::bring_existing_window_forward() {
+                    single_instance::show_already_running_message(ui_lang.is_pt());
+                }
                 return Ok(());
             }
         }
     }
     let _keep_guard_alive = instance_guard;
 
-    let data_dir = default_data_dir();
-    let settings = load_settings(&data_dir);
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size(saved_window_size(settings.window_size))
         .with_min_inner_size(MIN_WINDOW_SIZE)
@@ -5445,6 +5453,12 @@ impl VoiceChangerApp {
         if close_requested && !self.quitting && self.close_to_tray && self.tray.is_some() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        }
+        // A second launch asked this (possibly tray-hidden) instance to show
+        // itself: use the same path as the tray "Show window" item so egui's
+        // own viewport state (visible, not minimized, focused) agrees.
+        if single_instance::take_show_request() {
+            self.show_window(ctx);
         }
         self.process_tray(ctx);
         self.process_hotkeys();
