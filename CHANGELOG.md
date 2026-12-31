@@ -4,6 +4,18 @@ All notable changes of VoiceChanger. Detailed release notes for every version
 live in [`docs/releases/`](docs/releases/) (the same text published on GitHub
 Releases).
 
+## Unreleased
+
+- **Converter security:** `convert_pth.py` loads checkpoints with `weights_only=True`, so a malicious `.pth`/`.pt`/`.ckpt` can no longer run code. **This only takes effect once the converter pack is rebuilt and re-pinned; the published pack is still vulnerable.** The Converter tab now warns about untrusted files.
+- **Presets and settings are no longer lost:** a damaged `presets.json` or `settings.json` is kept as `*.invalid-<n>.json` and valid presets in it survive. Deleted Baby/Woman presets stay deleted.
+- **Hotkeys and tray work while the window is minimized**, including the emergency mute.
+- **Unplugged devices turn the engine off** with a clear message instead of leaving it "On" without audio; a changed Windows default device shows a notice.
+- **Latency no longer grows in long sessions:** unneeded audio in the output buffer is skipped with a short crossfade.
+- **Effects are soft-limited** above -1 dBFS like the AI voice, so boosted presets do not clip hard.
+- **Downloads time out** after 30 s without data instead of hanging, which also lets a cancel through.
+- **Updater:** the new exe is copied beside the old one and renamed into place, and an active WAV recording is finalized before the restart.
+- Tests: 142 passing (+3 ignored network tests). No new dependencies.
+
 ## v0.8.0-beta.9 — 2026-12-31
 
 - **Converter accepts more PyTorch checkpoint extensions**: `.pt` and `.ckpt` (same format as `.pth`, any letter case) are accepted in the file dialog and by drag & drop and converted like `.pth`; `.onnx` is still installed directly; `.safetensors` gets a clear message ("not an RVC voice model — use the original `.pth` or an `.onnx`"). New `converter_file_kind` classifier + test.

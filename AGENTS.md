@@ -37,7 +37,7 @@ Run from the repository root (PowerShell fine; git may print CRLF warnings — r
 
 ```powershell
 cargo check --workspace --all-targets
-cargo test -p vc-dsp -p vc-presets -p vc-audio -p vc-cable -p vc-neural -p vc-rvc -p vc-app   # 129 tests + 3 ignored network tests (counts drift; verify)
+cargo test -p vc-dsp -p vc-presets -p vc-audio -p vc-cable -p vc-neural -p vc-rvc -p vc-app   # 142 tests + 3 ignored network tests (counts drift; verify)
 cargo clippy -p vc-dsp -p vc-presets -p vc-audio -p vc-cable -p vc-neural -p vc-rvc -p vc-app --all-targets -- -D warnings
 ```
 
@@ -55,7 +55,7 @@ cargo clippy -p vc-dsp -p vc-presets -p vc-audio -p vc-cable -p vc-neural -p vc-
 - Converter (`.pth`/`.pt`/`.ckpt` → ONNX): `convert_pth.py` loads in float32 (`is_half=False`), keeps every generator weight (only training-only `enc_q` is absent), calls `remove_weight_norm()` (bit-identical weights), exports fp32 ONNX opset 16 with `do_constant_folding=False`. No quantization/pruning/fp16. See `docs/TECHNICAL.md` § "Converter fidelity (audited 2026-12-31)".
 - Converter classification lives in `converter_file_kind()` (`crates/vc-app/src/main.rs`): `.pth`/`.pt`/`.ckpt` → convert, `.onnx` → install directly, `.safetensors` → specific error, everything else refused. Drag & drop uses the same set.
 - Noise controls in the AI tab: RNNoise checkbox, **Noise filter** (`rvc_noise_filter`), **NOISE GATE** slider (shared `params.gate_threshold_db` with hysteresis; live readout `Input now: -xx dBFS (peak)` + `GATE CLOSED`), **LEVEL MATCHING** (`rvc_level_match` strength 0..1; `rms_mix_rate = 1 − strength`), **INDEX RETRIEVAL** (`rvc_index_rate`) and **PROTECT (UNVOICED SOUNDS)** (`rvc_protect`, 0..0.5, 0.5 = off; shown only with an index). `protect_weight` lives in `crates/vc-rvc/src/faiss.rs`.
-- Built-in presets order: `Natural, High, Deep, Chipmunk, Monster, Radio, Robot, Cave, Megaphone, Baby, Woman`. The first eight fill the global hotkey slots `Ctrl+Alt+1…8` — append new built-ins after them, never insert before. PT names (`Agudo`, `Grave`, `Monstro`, `Rádio`, `Robô`, `Caverna`, `Megafone`, `Bebê`, `Mulher`, `Chipmunk`, `Natural`) map in both directions in `Lang::preset_name`; `load_presets` calls `merge_new_builtins` so older `presets.json` files gain new built-ins once (without duplicating localized names and without touching files where a built-in was deleted).
+- Built-in presets order: `Natural, High, Deep, Chipmunk, Monster, Radio, Robot, Cave, Megaphone, Baby, Woman`. The first eight fill the global hotkey slots `Ctrl+Alt+1…8` — append new built-ins after them, never insert before. PT names (`Agudo`, `Grave`, `Monstro`, `Rádio`, `Robô`, `Caverna`, `Megafone`, `Bebê`, `Mulher`, `Chipmunk`, `Natural`) map in both directions in `Lang::preset_name`; `load_presets` calls `merge_new_builtins` so older `presets.json` files gain new built-ins once (tracked by `presets_schema` in `settings.json`; bump `PRESETS_SCHEMA` when adding built-ins; without duplicating localized names and without touching files where a built-in was deleted).
 
 ## UI, language and documentation rules
 
