@@ -140,7 +140,7 @@ fn lin_to_db(linear: f32) -> f32 {
 fn block_label(lang: Lang, ms: u32) -> String {
     match ms {
         100 => lang
-            .t("100 ms (minimum)", "100 ms (mínima)")
+            .t("100 ms (low latency)", "100 ms (baixa latência)")
             .to_string(),
         300 => lang
             .t("300 ms (recommended)", "300 ms (recomendado)")
@@ -3417,14 +3417,14 @@ impl VoiceChangerApp {
                             if l.is_pt() {
                                 job.append("Contexto + SOLA: ", 0.0, strong);
                                 job.append(
-                                    "blocos de 150 ms ou mais enxergam até 300 ms do áudio anterior e alinham a fase antes do crossfade.",
+                                    "todos os blocos (inclusive 100 ms) enxergam até 300 ms do áudio anterior e alinham a fase antes do crossfade.",
                                     0.0,
                                     plain,
                                 );
                             } else {
                                 job.append("Context + SOLA: ", 0.0, strong);
                                 job.append(
-                                    "blocks of 150 ms or more see up to 300 ms of previous audio and align the phase before the crossfade.",
+                                    "every block (100 ms included) sees up to 300 ms of previous audio and aligns the phase before the crossfade.",
                                     0.0,
                                     plain,
                                 );
@@ -3455,8 +3455,8 @@ impl VoiceChangerApp {
                 self.rvc_notice = Some(
                     lt!(
                         l,
-                        "Minimum latency mode enabled: 100 ms block (turbo, no context) and neutral effects.",
-                        "Modo latência mínima ativado: bloco de 100 ms (turbo, sem contexto) e efeitos neutros."
+                        "Minimum latency mode enabled: 100 ms block (low latency, with context + SOLA) and neutral effects.",
+                        "Modo latência mínima ativado: bloco de 100 ms (baixa latência, com contexto + SOLA) e efeitos neutros."
                     )
                     .to_string(),
                 );
@@ -4463,7 +4463,9 @@ impl VoiceChangerApp {
             // + typical inference + device buffers/callbacks).
             let chunk_ms = self.rvc_chunk_ms.unwrap_or(vc_rvc::DEFAULT_CHUNK_MS);
             let plan = vc_rvc::stream_plan(chunk_ms, 48_000);
-            let inference = if plan.context_samples > 0 { 95.0 } else { 50.0 };
+            // Every block size uses left context + SOLA now, so the typical
+            // DirectML inference is the same ~95 ms as the 300 ms block.
+            let inference = 95.0;
             let secs = (chunk_ms as f32
                 + vc_rvc::PREFILL_CUSHION_MS as f32
                 + plan.lookahead_ms(48_000)

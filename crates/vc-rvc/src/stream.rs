@@ -7,14 +7,14 @@
 //! [`NeuralStream`], reusing its ring buffers, statistics and automatic
 //! fallback to the DSP.
 //!
-//! ## Quality mode: left context + SOLA + overlap-add
+//! ## Streaming mode: left context + SOLA + overlap-add
 //!
 //! Each worker frame has `C` new input samples. [`StreamProcessor`] keeps:
 //!
-//! - `H` samples of **left context** (up to 300 ms of previous audio; disabled
-//!   for turbo chunks below 150 ms) in a rolling tail buffer, so the RVC
-//!   encoder sees the preceding phonemes and the output is stable across block
-//!   boundaries regardless of the chunk size;
+//! - `H` samples of **left context** (up to 300 ms of previous audio) in a
+//!   rolling tail buffer, so the RVC encoder sees the preceding phonemes and
+//!   the output is stable across block boundaries regardless of the chunk
+//!   size. The context is audio already received, so it adds no latency;
 //! - `L` samples of **lookahead** (20–40 ms) from the previous frame for the
 //!   overlap region between adjacent chunks;
 //! - `S` samples of **SOLA search** (up to 10 ms): before blending, the
@@ -63,21 +63,20 @@ use crate::{RvcError, RvcManifest, RvcPipeline};
 /// Default chunk duration for the real-time RVC stage (milliseconds).
 /// 300 ms is the quality-oriented default: the pipeline sees 300 ms of extra
 /// left context and the chunk has plenty of room for DirectML inference.
-/// 100 ms remains available as the "Latência mínima" (turbo) option.
+/// 100 ms remains available as the "Minimum latency" option and also gets
+/// left context + SOLA.
 pub const DEFAULT_CHUNK_MS: u32 = 300;
-/// Smallest accepted chunk duration (ms), used by the "Latência mínima" mode.
+/// Smallest accepted chunk duration (ms), used by the "Minimum latency" mode.
 pub const MIN_CHUNK_MS: u32 = 100;
 /// Largest accepted chunk duration (ms).
 pub const MAX_CHUNK_MS: u32 = 2000;
 /// Maximum lookahead/overlap used for the crossfade and SOLA between chunks (ms).
 pub const MAX_LOOKAHEAD_MS: u32 = 40;
-/// Minimum lookahead (ms): short turbo chunks keep at least 20 ms.
+/// Minimum lookahead (ms): short chunks keep at least 20 ms.
 pub const MIN_LOOKAHEAD_MS: u32 = 20;
 /// Left context fed to the RVC pipeline before each chunk (ms; the effective
 /// value is trimmed by up to 10 ms to keep the window a multiple of 20 ms).
 pub const CONTEXT_MS: u32 = 300;
-/// Chunks below this duration (ms) run in turbo mode without extra left context.
-pub const CONTEXT_MIN_CHUNK_MS: u32 = 150;
 /// Maximum SOLA shift searched before blending adjacent chunks (ms).
 pub const SOLA_SEARCH_MS: u32 = 10;
 /// RVC frames last 20 ms (100 fps over ContentVec's 50 fps); streaming windows
@@ -87,9 +86,8 @@ const WINDOW_UNIT_MS: u32 = 20;
 /// inference-time jitter between chunks does not starve the audio callback (ms).
 pub const PREFILL_CUSHION_MS: u32 = 80;
 /// RMS level below which a streaming window is treated as silence (about
-/// -55 dBFS). Silent windows bypass the generator: very short windows (the
-/// 100 ms turbo mode, with no left context) turn pure silence into a faint
-/// hiss, and skipping them keeps pauses silent (and saves inference).
+/// -55 dBFS). Silent windows bypass the generator: they keep pauses truly
+/// silent (no network hiss) and save inference.
 pub const SILENCE_RMS: f32 = 0.0018;
 
 /// True when the RMS of a streaming window is below [`SILENCE_RMS`].
@@ -112,9 +110,9 @@ pub struct StreamPlan {
     pub chunk_samples: usize,
     /// Lookahead/overlap between adjacent chunks (`L`), 20–40 ms.
     pub lookahead_samples: usize,
-    /// Extra left context before the carry (`H`), up to 300 ms (0 in turbo).
+    /// Extra left context before the carry (`H`), up to 300 ms.
     pub context_samples: usize,
-    /// Maximum SOLA shift (`S`), 0 when disabled (turbo) or tiny.
+    /// Maximum SOLA shift (`S`), 10 ms when there is left context.
     pub sola_samples: usize,
 }
 
@@ -134,23 +132,20 @@ impl StreamPlan {
 /// Computes the streaming geometry for a chunk duration (ms) and sample rate.
 ///
 /// - `C` = chunk duration (rounded to 10 ms, clamped to 100..=2000 ms).
-/// - `L` = `chunk/8` clamped to 20–40 ms and rounded to 10 ms, so turbo chunks
+/// - `L` = `chunk/8` clamped to 20–40 ms and rounded to 10 ms, so short chunks
 ///   keep 20 ms (not 12.5 ms) and long chunks cap at 40 ms.
-/// - `H` = 300 ms for chunks ≥ 150 ms, trimmed by 0 or 10 ms so that
-///   `H + L + C` is a multiple of 20 ms; 0 for turbo chunks.
+/// - `H` = [`CONTEXT_MS`] (300 ms) for every chunk size (the 100 ms block
+///   included), trimmed by 0 or 10 ms so that `H + L + C` is a multiple of
+///   20 ms. Context is audio already received: it costs compute, not latency.
 /// - `S` = 10 ms when there is left context (`d <= H`) and `L` is long
-///   enough, otherwise 0.
+///   enough (always true for the supported sizes), otherwise 0.
 pub fn stream_plan(chunk_ms: u32, engine_rate: u32) -> StreamPlan {
     let rate = engine_rate.max(1) as u64;
     let to_samples = |ms: u32| ((rate * ms as u64) / 1000) as usize;
 
     let chunk_ms = round_to_10(chunk_ms.clamp(MIN_CHUNK_MS, MAX_CHUNK_MS));
     let lookahead_ms = round_to_10((chunk_ms / 8).clamp(MIN_LOOKAHEAD_MS, MAX_LOOKAHEAD_MS));
-    let mut context_ms = if chunk_ms >= CONTEXT_MIN_CHUNK_MS {
-        CONTEXT_MS
-    } else {
-        0
-    };
+    let mut context_ms = CONTEXT_MS;
     let remainder = (chunk_ms + lookahead_ms + context_ms) % WINDOW_UNIT_MS;
     if remainder > 0 && context_ms >= remainder {
         context_ms -= remainder;
@@ -320,9 +315,10 @@ impl StreamProcessor {
         self.converted[..copied].copy_from_slice(&out[..copied]);
         self.converted[copied..].fill(0.0);
 
-        // Find the SOLA delay and the correlation at that delay. Without left
-        // context (turbo) only d = 0 is possible; the correlation still picks
-        // between equal-power (uncorrelated) and equal-gain (aligned) blending.
+        // Find the SOLA delay and the correlation at that delay. The delay is
+        // bounded by `sola_samples` (at most the available left context); the
+        // correlation still picks between equal-power (uncorrelated) and
+        // equal-gain (aligned) blending.
         let (shift, rho) = best_alignment(&self.prev_tail, &self.converted, h, sola_samples);
         self.last_shift = shift;
         self.last_correlation = rho;
@@ -472,8 +468,7 @@ pub fn spawn_rvc_stream(
             .process(frame, |window| {
                 if is_silent_window(window) {
                     // Silent window: bypass ContentVec/RMVPE/generator so the
-                    // pauses stay silent (turbo windows otherwise emit a faint
-                    // hiss on pure silence) and skip the inference cost.
+                    // pauses stay silent and skip the inference cost.
                     pipeline.reset_level_match();
                     return Ok(vec![0.0_f32; window.len()]);
                 }
@@ -712,8 +707,8 @@ mod tests {
 
     #[test]
     fn stream_plan_keeps_windows_on_the_20ms_grid() {
-        // Quality default: 300 ms chunk, 40 ms lookahead, 300 ms context,
-        // 10 ms SOLA search → 640 ms (32 RVC frames of 20 ms).
+        // Default 300 ms chunk: 300 ms context + 40 ms lookahead + 300 ms
+        // block + 10 ms SOLA search → 640 ms (32 RVC frames of 20 ms).
         let q = stream_plan(300, 48_000);
         assert_eq!(q.chunk_samples, 14_400);
         assert_eq!(q.lookahead_samples, 1_920);
@@ -723,15 +718,18 @@ mod tests {
         assert_eq!(q.window_samples() % (48_000 / 50), 0);
         assert!((q.lookahead_ms(48_000) - 40.0).abs() < 1e-6);
 
-        // Turbo: 100 ms chunk keeps the 20 ms lookahead (not 12.5 ms), has no
-        // extra context and no SOLA search.
-        let turbo = stream_plan(100, 48_000);
-        assert_eq!(turbo.chunk_samples, 4_800);
-        assert_eq!(turbo.lookahead_samples, 960);
-        assert_eq!(turbo.context_samples, 0);
-        assert_eq!(turbo.sola_samples, 0);
-        assert_eq!(turbo.window_samples(), 5_760);
-        assert_eq!(turbo.window_samples() % 960, 0);
+        // 100 ms ("Minimum latency") block: 20 ms lookahead (not 12.5 ms)
+        // plus the same 300 ms left context and 10 ms SOLA search → 420 ms
+        // window (21 RVC frames of 20 ms). Chosen from the DirectML bench:
+        // p95 inference 74.4 ms stays below 75% of the 100 ms block.
+        let min = stream_plan(100, 48_000);
+        assert_eq!(min.chunk_samples, 4_800);
+        assert_eq!(min.lookahead_samples, 960);
+        assert_eq!(min.context_samples, 14_400);
+        assert_eq!(min.sola_samples, 480);
+        assert_eq!(min.window_samples(), 20_160);
+        assert_eq!(min.window_samples() % 960, 0);
+        assert!((min.lookahead_ms(48_000) - 20.0).abs() < 1e-6);
 
         // 150 ms gets left context; the 10 ms remainder is trimmed from the
         // context so the window stays 460 ms (23 frames of 20 ms).
@@ -740,12 +738,10 @@ mod tests {
         assert_eq!(first.context_samples, 13_920);
         assert_eq!(first.window_samples(), 22_080);
         assert_eq!(first.window_samples() % 960, 0);
-        // 140 ms still rounds to 140 (below 150) and stays in turbo mode.
-        assert_eq!(stream_plan(140, 48_000).context_samples, 0);
-        assert_eq!(stream_plan(140, 48_000).sola_samples, 0);
 
         // Every selectable chunk size, at both common engine rates, gives a
-        // whole number of 20 ms RVC frames and a lookahead within 20..=40 ms.
+        // whole number of 20 ms RVC frames, a lookahead within 20..=40 ms and
+        // left context + SOLA (no size drops into a context-less mode).
         for rate in [44_100u32, 48_000] {
             let unit = rate / 50;
             for chunk_ms in [100u32, 150, 200, 250, 300, 400, 500, 750, 1000] {
@@ -753,23 +749,60 @@ mod tests {
                 assert_eq!(
                     plan.window_samples() % unit as usize,
                     0,
-                    "chunk {chunk_ms} ms @ {rate} Hz: janela fora da grade de 20 ms"
+                    "chunk {chunk_ms} ms @ {rate} Hz: window off the 20 ms grid"
                 );
                 let look_ms = plan.lookahead_samples as f32 * 1000.0 / rate as f32;
                 assert!(
                     (20.0..=40.0).contains(&look_ms),
                     "chunk {chunk_ms} ms @ {rate} Hz: lookahead {look_ms} ms"
                 );
-                if chunk_ms < 150 {
-                    assert_eq!(plan.context_samples, 0);
-                    assert_eq!(plan.sola_samples, 0);
-                } else {
-                    let ctx_ms = plan.context_samples as f32 * 1000.0 / rate as f32;
-                    assert!((290.0..=300.0).contains(&ctx_ms), "contexto {ctx_ms} ms");
-                    assert!(plan.sola_samples > 0);
-                }
+                let ctx_ms = plan.context_samples as f32 * 1000.0 / rate as f32;
+                assert!((290.0..=300.0).contains(&ctx_ms), "context {ctx_ms} ms");
+                assert!(plan.sola_samples > 0);
             }
         }
+    }
+
+    #[test]
+    fn stream_plan_100ms_handles_first_block_silence_and_output_length() {
+        let plan = stream_plan(100, 48_000);
+        let c = plan.chunk_samples;
+        let l = plan.lookahead_samples;
+        let chunks = 12;
+        let total = c * chunks;
+        // First three blocks are silence (first block included: the context
+        // buffer starts empty/zero), then a 180 Hz tone.
+        let mut input = vec![0.0_f32; total];
+        let tone = sine(180.0, 48_000.0, total - 3 * c, 0.2);
+        input[3 * c..].copy_from_slice(&tone);
+        let mut processor = StreamProcessor::new(plan);
+        let out = run_stream(plan, &input, &mut processor, |_, window| window.to_vec());
+        // Output length equals input length: one C-sample frame per input block.
+        assert_eq!(out.len(), total);
+        // Silent prefix stays exactly silent; the first audible block starts
+        // with the L samples of lookahead silence and then the delayed tone.
+        assert!(out[..3 * c].iter().all(|v| v.abs() < 1e-9));
+        let start = 3 * c + l;
+        assert!(out[3 * c..start].iter().all(|v| v.abs() < 1e-9));
+        let max_err = out[start..]
+            .iter()
+            .zip(&tone[..tone.len() - l])
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0_f32, f32::max);
+        assert!(max_err < 1e-4, "max error after silence {max_err}");
+        // Identity conversion with a real left context: SOLA finds no lag.
+        assert_eq!(processor.last_shift_samples(), 0);
+        assert!(processor.last_correlation() > 0.99);
+        // With a silent context (all-zero tail) the first block of a fresh
+        // processor must not search a non-zero SOLA shift either.
+        let mut fresh = StreamProcessor::new(plan);
+        let mut first = vec![0.0_f32; c];
+        fresh
+            .process(&mut first, |window| Ok(window.to_vec()))
+            .unwrap();
+        assert_eq!(fresh.last_shift_samples(), 0);
+        assert_eq!(fresh.last_correlation(), 0.0);
+        assert!(first.iter().all(|v| v.abs() < 1e-9));
     }
 
     #[test]
