@@ -22,7 +22,7 @@
 **VoiceChanger** turns your microphone into another voice, in real time, on your own computer. Choose how you want to sound, choose where the sound goes, click one button. No sign-up, no subscription, nothing sent to the internet.
 
 - 🎭 **Voice effects** — Robot, Monster, Chipmunk, Cave, Radio, Megaphone, Baby, Woman… instant and with no noticeable delay. Run on any PC.
-- 🤖 **AI voice (RVC)** — a real neural voice model makes you sound like someone else. About **0.6 s** of delay in the default mode, **0.3 s** in "Minimum latency" mode; faster with a graphics card, works on CPU too.
+- 🤖 **AI voice (RVC)** — a real neural voice model makes you sound like someone else. About **0.6 s** of delay in the default mode, **~0.3 s** in "Minimum latency" mode (now also with context + SOLA; the cushion drops to 30 ms once stable); faster with a graphics card, works on CPU too.
 - 🎧 **Goes anywhere** — hear yourself on your headphones, or send the voice to a **virtual microphone** that Discord, OBS and games use as a normal mic.
 - 🎛️ **Made for calls and games** — the app lives in the **system tray** (closing the window keeps the voice running), **global hotkeys** switch it on/off and mute it, **Record WAV** saves the processed voice and **Test microphone** checks your mic level.
 
@@ -51,7 +51,7 @@ In **Step 2**, below **"Use as a microphone in Discord, OBS or games"**, click *
    - **`.pth` model (RVC WebUI / Applio — RVC v2 with f0, 40 or 48 kHz):** choose the file (or drag & drop it onto the window). `.pt` and `.ckpt` checkpoints (the same PyTorch format saved under another extension) work too. The conversion keeps the weights in fp32 (no quantization/pruning), so it does not reduce quality. The first time, the app downloads the **converter pack** (~212 MB: embedded Python + PyTorch CPU + the RVC exporter, SHA-256 verified), converts the model to ONNX and installs it for you. If a FAISS `.index` file sits next to the model, it is copied into the new voice folder and used for retrieval automatically (see step 4). If you cancel the download or the connection drops, the partial file is kept and the button becomes **Resume converter pack download** — nothing is downloaded twice.
    - **`.onnx` generator:** choose it, pick 40 or 48 kHz and install — no converter pack needed. A `.index` file next to the `.onnx` is copied too.
    You can also put a folder with `rvc.json` + the generator `.onnx` in `%APPDATA%\VoiceChanger\models\rvc\<name>\` yourself and click **Refresh** in the voice selector. Use only your own voice or voices you are allowed to use.
-3. Keep **Processing block** at **300 ms (recommended)** — or press **Minimum latency** for the faster, lower-quality 100 ms mode. **Noise suppression (RNNoise)** is on by default: it removes background noise from the microphone before the AI voice (checkbox under the Processing block; 48 kHz only, other capture rates bypass it). **Noise filter** (high-pass 100 Hz + low-pass 7.6 kHz) removes rumble, hum and high hiss from the AI input.
+3. Keep **Processing block** at **300 ms (recommended)** — or press **Minimum latency** for the faster 100 ms mode, which now also uses left context + SOLA (the cushion lowers from 80 ms to 30 ms when the GPU keeps up). **Noise suppression (RNNoise)** is on by default: it removes background noise from the microphone before the AI voice (checkbox under the Processing block; 48 kHz only, other capture rates bypass it). **Noise filter** (high-pass 100 Hz + low-pass 7.6 kHz) removes rumble, hum and high hiss from the AI input.
 4. If background noise still reaches the AI voice, use the noise controls in **Real voice (AI)**:
    - **NOISE GATE** threshold: raise it 6–10 dB above your room noise. While the engine runs, the line under the slider shows **Input now: -xx dBFS (peak)** (the same reading as the input meter under *Advanced & diagnostics*) and a **GATE CLOSED** pill while the input is below the gate; typical quiet rooms are around -60 dBFS, so try -40 to -35 dB. Pauses then stay truly silent instead of being converted into whisper-like noise.
    - **LEVEL MATCHING (RVC ENVELOPE)**: 0 % is off; **75 %** is recommended when you hear noise between words. It makes the output follow your microphone level (official RVC `rms_mix_rate`), so quiet gaps come out as quiet as they went in (gain capped at +12 dB).
@@ -84,7 +84,7 @@ Example `rvc.json` (`license` and `consent` are mandatory):
 
 - **No sound after installing VB-Cable** — the installer often switches the Windows default output to `CABLE Input`. Set your speakers/headphones back as the **default output** and your real mic as the **default input** (Sound Settings, or `Win+R` → `mmsys.cpl`), then restart your PC. The app's *"Listen on my headphones"* mode also picks a real speaker automatically.
 - **Discord/OBS doesn't list `CABLE Output`** — restart your PC to finish the VB-Cable installation; the header should show **✓ VB-Cable installed**.
-- **AI voice sounds rough or choppy** — keep the **300 ms** block (try 400–500 ms); `100 ms` is the turbo mode and trades quality for latency. Usually the AI voice needs a bit more delay than the effects.
+- **AI voice sounds rough or choppy** — keep the **300 ms** block (try 400–500 ms); the 100 ms block now has context + SOLA too but a much smaller window than 300 ms. Usually the AI voice needs a bit more delay than the effects.
 - **Background noise or hiss in the AI voice** — keep **Noise suppression (RNNoise)** ticked, then, under the AI controls: raise the **NOISE GATE** threshold 6–10 dB above your room noise, set **LEVEL MATCHING** to **75 %** (quiet input between words stays quiet, like RVC's `rms_mix_rate`), and tick **Noise filter** if you have desk rumble or high hiss. Also use **headphones** (speakers loop the AI voice back into the mic), prefer the **300 ms** block over *Minimum latency*, and switch to another voice to check whether the model itself is breathy.
 - **The window vanished when I clicked X** — closing hides VoiceChanger in the notification area (system tray) so the voice keeps running; left-click the tray icon or right-click → **Show window**. Right-click → **Quit** really exits (or untick **Close window to the system tray** in *Advanced & diagnostics*).
 - **Microphone sounds silent or too quiet** — click **Test microphone** next to the On/Off status line: it listens for 2 seconds without playing anything back and reports the input peak and RMS in dBFS; almost no signal points to a muted mic or the wrong Windows input.
@@ -112,7 +112,7 @@ Built with **Rust** (egui/eframe UI, cpal audio, ONNX Runtime + DirectML for AI)
 
 ```powershell
 cargo run -p vc-app --release          # run the app
-cargo test -p vc-dsp -p vc-presets -p vc-audio -p vc-cable -p vc-neural -p vc-rvc -p vc-app   # 143 tests + 3 ignored network tests
+cargo test -p vc-dsp -p vc-presets -p vc-audio -p vc-cable -p vc-neural -p vc-rvc -p vc-app   # 152 tests + 3 ignored network tests
 cargo about generate --offline about.hbs -o THIRD_PARTY_LICENSES.md   # refresh crate license texts
 ```
 
