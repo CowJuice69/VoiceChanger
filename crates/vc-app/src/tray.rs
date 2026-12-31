@@ -2,9 +2,9 @@
 //! mute the output, quit) and left-click to bring the window back.
 //!
 //! The tray is created on the main (winit/eframe) thread so its hidden window
-//! shares the running message loop, and its events are polled from the UI
-//! thread every frame (eframe keeps running frames, throttled to ~100 ms,
-//! while the window is hidden).
+//! shares the running message loop, and its events are polled on the UI
+//! thread from `App::logic` (eframe keeps calling it, throttled, while the
+//! window is hidden or minimized; `App::ui` is skipped when minimized).
 
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};

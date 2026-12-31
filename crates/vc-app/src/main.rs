@@ -23,7 +23,7 @@ use eframe::egui;
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use tray::{Tray, TrayCommand};
-use vc_audio::{AudioEngine, EngineOptions, RvcEngineOptions, SharedAudio};
+use vc_audio::{AudioEngine, EngineOptions, RvcEngineOptions, SharedAudio, StreamSource};
 use vc_cable::CableEndpoints;
 use vc_dsp::{DspParams, estimate_dsp_latency_ms};
 use vc_neural::ModelEntry;
@@ -120,6 +120,16 @@ fn main() -> eframe::Result {
             Ok(Box::new(VoiceChangerApp::new(settings, data_dir)))
         }),
     )
+}
+
+/// Delay before checking whether the streams survived a [`StreamSource`] report
+/// that does not say so.
+const STREAM_CHECK_DELAY: Duration = Duration::from_millis(1500);
+
+/// True when capture or playback made no progress between two readings of
+/// `SharedAudio::stream_progress`.
+fn streams_stalled(before: (u64, u64), now: (u64, u64)) -> bool {
+    before.0 == now.0 || before.1 == now.1
 }
 
 fn lin_to_db(linear: f32) -> f32 {
@@ -535,6 +545,9 @@ struct VoiceChangerApp {
     /// Whether the pending engine start is loading the AI voice.
     engine_starting_ai: bool,
     engine_error: Option<String>,
+    /// Set after a report that may or may not mean the streams died: when it
+    /// happened and the stream progress at that time.
+    stream_check: Option<(Instant, (u64, u64))>,
     presets: Vec<Preset>,
     selected_preset: Option<usize>,
     params: DspParams,
@@ -774,6 +787,7 @@ impl VoiceChangerApp {
             engine_request: 0,
             engine_starting_ai: false,
             engine_error: None,
+            stream_check: None,
             presets,
             selected_preset,
             params,
@@ -1474,12 +1488,74 @@ impl VoiceChangerApp {
         self.engine_start_rx = None;
         self.engine_starting_ai = false;
         self.engine = None;
+        self.stream_check = None;
         self.shared.reset_stats();
+    }
+
+    /// Reacts to problems reported by the running streams. A stream that ended
+    /// (e.g. an unplugged device) turns the engine off instead of leaving it
+    /// "On" without audio. It is not restarted on another device by itself:
+    /// that could open a different microphone or play through the speakers.
+    fn poll_stream_errors(&mut self) {
+        let Some(engine) = self.engine.as_ref() else {
+            self.stream_check = None;
+            return;
+        };
+        let l = self.lang;
+        let progress = self.shared.stream_progress();
+        if let Some(err) = self.shared.take_error() {
+            if err.fatal {
+                let detail = err.message;
+                let reason = match err.source {
+                    StreamSource::Capture => lf!(
+                        l,
+                        "the microphone stopped ({detail}). VoiceChanger was turned off.",
+                        "o microfone parou ({detail}). O VoiceChanger foi desligado."
+                    ),
+                    StreamSource::Playback => lf!(
+                        l,
+                        "the output device stopped ({detail}). VoiceChanger was turned off.",
+                        "o dispositivo de saída parou ({detail}). O VoiceChanger foi desligado."
+                    ),
+                };
+                if self.stream_check.is_some() {
+                    self.notice = None;
+                }
+                self.stop_engine();
+                self.engine_error = Some(reason);
+                return;
+            }
+            let input = engine.info.input_name.clone();
+            let output = engine.info.output_name.clone();
+            self.stream_check = Some((Instant::now(), progress));
+            self.notice = Some(lf!(
+                l,
+                "Windows changed the default audio device. Still using \"{input}\" and \"{output}\"; turn VoiceChanger off and on to switch.",
+                "O Windows mudou o dispositivo de áudio padrão. Ainda usando \"{input}\" e \"{output}\"; desligue e ligue o VoiceChanger para trocar."
+            ));
+        }
+        if let Some((since, before)) = self.stream_check
+            && since.elapsed() >= STREAM_CHECK_DELAY
+        {
+            self.stream_check = None;
+            if streams_stalled(before, progress) {
+                self.notice = None;
+                self.stop_engine();
+                self.engine_error = Some(
+                    l.t(
+                        "the audio stream stopped. VoiceChanger was turned off.",
+                        "o fluxo de áudio parou. O VoiceChanger foi desligado.",
+                    )
+                    .to_string(),
+                );
+            }
+        }
     }
 
     fn restart_engine_if_running(&mut self) {
         if self.is_engine_active() {
             self.engine = None;
+            self.stream_check = None;
             self.start_engine();
         }
     }
@@ -5183,38 +5259,29 @@ impl VoiceChangerApp {
         self.gate_meter_db = gate_meter_step(self.gate_meter_db, target, dt);
     }
 
-    /// Draws the whole app UI (shared by eframe and the headless screenshot test).
-    fn draw(&mut self, ui: &mut egui::Ui) {
-        ui.ctx().request_repaint_after(Duration::from_millis(50));
+    /// Everything that must keep working while the window is minimized: tray,
+    /// hotkeys, background results, stream errors and settings. eframe calls
+    /// `App::ui` only while something is shown, but `App::logic` always.
+    fn tick(&mut self, ctx: &egui::Context) {
+        ctx.request_repaint_after(Duration::from_millis(50));
 
         // The close button hides the window to the tray (engine keeps running)
         // unless the user chose Quit or disabled the tray option.
-        let close_requested = ui.ctx().input(|input| input.viewport().close_requested());
+        let close_requested = ctx.input(|input| input.viewport().close_requested());
         if close_requested && !self.quitting && self.close_to_tray && self.tray.is_some() {
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
         }
-        self.process_tray(ui.ctx());
+        self.process_tray(ctx);
         self.process_hotkeys();
         self.poll_mic_test();
-        self.track_window_geometry(ui.ctx());
         self.poll_cable_install();
         self.poll_base_check();
-        self.poll_gate_meter(ui.ctx());
         self.poll_base_download();
         self.poll_engine_start();
         self.poll_converter();
         self.poll_update();
-        let dropped: Vec<PathBuf> = ui.ctx().input(|i| {
-            i.raw
-                .dropped_files
-                .iter()
-                .map(|file| file.path().to_path_buf())
-                .collect()
-        });
-        if !dropped.is_empty() {
-            self.on_files_dropped(dropped);
-        }
+        self.poll_stream_errors();
 
         // Avoid enumerating audio devices while streams are open (or being
         // opened): device enumeration can briefly disturb some Windows audio
@@ -5224,13 +5291,26 @@ impl VoiceChangerApp {
         {
             self.refresh_devices();
         }
-        if let Some(err) = self.shared.take_error() {
-            self.engine_error = Some(err);
-        }
         if let Some(dirty_at) = self.settings_dirty_at
             && dirty_at.elapsed() >= Duration::from_millis(500)
         {
             self.persist_settings();
+        }
+    }
+
+    /// Draws the whole app UI (shared by eframe and the headless screenshot test).
+    fn draw(&mut self, ui: &mut egui::Ui) {
+        self.track_window_geometry(ui.ctx());
+        self.poll_gate_meter(ui.ctx());
+        let dropped: Vec<PathBuf> = ui.ctx().input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|file| file.path().to_path_buf())
+                .collect()
+        });
+        if !dropped.is_empty() {
+            self.on_files_dropped(dropped);
         }
 
         egui::CentralPanel::default()
@@ -5263,6 +5343,10 @@ impl VoiceChangerApp {
 }
 
 impl eframe::App for VoiceChangerApp {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.tick(ctx);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.draw(ui);
     }
@@ -5395,6 +5479,13 @@ mod tests {
         }
         assert!(!running.contains("engine: off"));
         assert!(!running.contains('\u{fffd}'));
+    }
+
+    #[test]
+    fn stalled_streams_are_detected_per_direction() {
+        assert!(!streams_stalled((10, 20), (11, 21)));
+        assert!(streams_stalled((10, 20), (10, 60)), "capture stopped");
+        assert!(streams_stalled((10, 20), (60, 20)), "playback stopped");
     }
 
     #[test]

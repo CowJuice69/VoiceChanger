@@ -189,7 +189,7 @@ pub const SOFT_LIMIT_KNEE: f32 = 0.891_251;
 /// Absolute ceiling approached (never reached) by the soft limiter.
 pub const SOFT_LIMIT_CEILING: f32 = 0.999_9;
 
-/// Soft-knee output limiter for the neural voice stage.
+/// Soft-knee output limiter for the processed voice (effects and AI voice).
 ///
 /// Transparent below [`SOFT_LIMIT_KNEE`]; above it the signal saturates
 /// smoothly with `tanh` towards [`SOFT_LIMIT_CEILING`], so peaks from the RVC

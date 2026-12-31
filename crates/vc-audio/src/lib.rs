@@ -14,12 +14,13 @@ use std::time::Instant;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, Sample, SampleFormat, SizedSample, StreamConfig};
 use ringbuf::HeapRb;
-use ringbuf::traits::{Consumer, Producer, Split};
+use ringbuf::traits::{Consumer, Observer, Producer, Split};
 use vc_dsp::{AtomicDspParams, DEFAULT_PITCH_WINDOW_MS, DspChain, DspParams};
 use vc_neural::{NeuralStats, NeuralStream};
 
 pub mod probe;
 pub mod record;
+mod trim;
 
 pub use probe::{MicProbe, test_microphone};
 pub use record::{RecordedFile, Recording, unique_recording_path};
@@ -36,6 +37,25 @@ impl fmt::Display for AudioError {
 
 impl std::error::Error for AudioError {}
 
+/// Which stream reported a [`StreamError`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StreamSource {
+    Capture,
+    Playback,
+}
+
+/// Problem reported by the audio backend while the engine is running.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StreamError {
+    pub source: StreamSource,
+    pub message: String,
+    /// `true` when the stream ended (e.g. the device was unplugged) and the
+    /// engine must be stopped. `false` when it may still be running: Windows
+    /// reports a change of the default device this way, but also a lost audio
+    /// session, so callers should check [`SharedAudio::stream_progress`].
+    pub fatal: bool,
+}
+
 /// State shared between the audio callbacks and the UI thread. All fields are
 /// lock-free except `last_error`, which is only touched by error callbacks and
 /// the UI (never by the real-time path).
@@ -51,12 +71,13 @@ pub struct SharedAudio {
     device_xruns: AtomicU32,
     input_peak_bits: AtomicU32,
     processed_blocks: AtomicU64,
+    played_blocks: AtomicU64,
     /// True while a WAV recording session is active.
     pub(crate) recording: AtomicBool,
     /// Producer side of the recording ring buffer (audio thread -> writer).
     pub(crate) record_producer: Mutex<Option<ringbuf::HeapProd<f32>>>,
     pub(crate) record_overruns: AtomicU64,
-    last_error: Mutex<Option<String>>,
+    last_error: Mutex<Option<StreamError>>,
 }
 
 impl Default for SharedAudio {
@@ -72,6 +93,7 @@ impl Default for SharedAudio {
             device_xruns: AtomicU32::new(0),
             input_peak_bits: AtomicU32::new(0),
             processed_blocks: AtomicU64::new(0),
+            played_blocks: AtomicU64::new(0),
             recording: AtomicBool::new(false),
             record_producer: Mutex::new(None),
             record_overruns: AtomicU64::new(0),
@@ -110,6 +132,15 @@ impl SharedAudio {
         self.processed_blocks.load(Ordering::Relaxed)
     }
 
+    /// Blocks handled so far by the capture and playback callbacks. Both keep
+    /// growing while the streams are alive.
+    pub fn stream_progress(&self) -> (u64, u64) {
+        (
+            self.processed_blocks.load(Ordering::Relaxed),
+            self.played_blocks.load(Ordering::Relaxed),
+        )
+    }
+
     /// Peak amplitude observed at the input (linear, 0..=1).
     pub fn input_peak(&self) -> f32 {
         f32::from_bits(self.input_peak_bits.load(Ordering::Relaxed))
@@ -129,7 +160,7 @@ impl SharedAudio {
         (us > 0).then_some(us as f32 / 1000.0)
     }
 
-    /// Clears per-run counters; keeps parameters and the monitor flag.
+    /// Clears per-run counters and errors; keeps parameters and the monitor flag.
     pub fn reset_stats(&self) {
         self.latency_us.store(0, Ordering::Relaxed);
         self.input_dev_us.store(0, Ordering::Relaxed);
@@ -138,6 +169,8 @@ impl SharedAudio {
         self.device_xruns.store(0, Ordering::Relaxed);
         self.input_peak_bits.store(0, Ordering::Relaxed);
         self.processed_blocks.store(0, Ordering::Relaxed);
+        self.played_blocks.store(0, Ordering::Relaxed);
+        self.take_error();
     }
 
     /// True while a WAV recording session is active.
@@ -168,13 +201,32 @@ impl SharedAudio {
         }
     }
 
-    pub fn set_error(&self, message: String) {
-        if let Ok(mut slot) = self.last_error.lock() {
-            *slot = Some(message);
+    /// Records an error from a stream error callback for the UI.
+    fn report_stream_error(&self, source: StreamSource, err: &cpal::Error) {
+        let fatal = match err.kind() {
+            // Transient glitch: the stream keeps running, so only count it.
+            cpal::ErrorKind::Xrun => {
+                self.record_device_xrun();
+                return;
+            }
+            // Audio keeps flowing: rerouted stream, or no real-time priority.
+            cpal::ErrorKind::DeviceChanged | cpal::ErrorKind::RealtimeDenied => return,
+            cpal::ErrorKind::StreamInvalidated => false,
+            _ => true,
+        };
+        if let Ok(mut slot) = self.last_error.lock()
+            // A later, milder report must not hide that a stream ended.
+            && (fatal || !slot.as_ref().is_some_and(|last| last.fatal))
+        {
+            *slot = Some(StreamError {
+                source,
+                message: err.to_string(),
+                fatal,
+            });
         }
     }
 
-    pub fn take_error(&self) -> Option<String> {
+    pub fn take_error(&self) -> Option<StreamError> {
         self.last_error.lock().ok().and_then(|mut slot| slot.take())
     }
 }
@@ -524,6 +576,13 @@ impl AudioEngine {
     }
 }
 
+/// Soft-limits the processed voice before it is recorded and played.
+fn limit_block(samples: &mut [f32]) {
+    for sample in samples {
+        *sample = vc_dsp::soft_limit(*sample);
+    }
+}
+
 /// Streaming linear resampler used when input and output sample rates differ.
 struct LinearResampler {
     step: f64,
@@ -579,7 +638,8 @@ where
     let out_rate = output_config.sample_rate;
 
     // 500 ms of ring buffer: plenty of headroom for a PoC; the actual latency
-    // is whatever the ring currently holds, not the ring capacity.
+    // is whatever the ring currently holds, not the ring capacity
+    // (`TrimmedReader` keeps that bounded).
     let ring_capacity = ((out_rate as usize) / 2).max(4096);
     let ring = HeapRb::<f32>::new(ring_capacity);
     let (mut producer, mut consumer) = ring.split();
@@ -646,11 +706,9 @@ where
                         noise_suppressor.process_block(&mut processed);
                     }
                     neural.process_block(&mut processed);
-                    // Soft limiter: peaks from the generator never clip hard.
-                    for sample in processed.iter_mut() {
-                        *sample = vc_dsp::soft_limit(*sample);
-                    }
                 }
+                // Neither generator peaks nor boosted effects clip hard.
+                limit_block(&mut processed);
                 // WAV recording taps the processed voice (mono, input rate).
                 in_shared.push_record_block(&processed);
 
@@ -671,14 +729,7 @@ where
                 in_shared.processed_blocks.fetch_add(1, Ordering::Relaxed);
             },
             move |err: cpal::Error| {
-                // Xruns (buffer overrun/underrun) are transient glitches: the
-                // stream keeps running, so count them instead of treating them
-                // as a fatal engine error.
-                if err.kind() == cpal::ErrorKind::Xrun {
-                    input_err_shared.record_device_xrun();
-                } else {
-                    input_err_shared.set_error(format!("erro na captura de áudio: {err}"));
-                }
+                input_err_shared.report_stream_error(StreamSource::Capture, &err);
             },
             None,
         )
@@ -687,6 +738,7 @@ where
     // ---------- output (monitor playback) ----------
     let out_shared = shared.clone();
     let mut scratch: Vec<f32> = Vec::with_capacity(16_384);
+    let mut reader = trim::TrimmedReader::new(out_rate);
     let mut latency_smoothed_us = 0.0_f32;
     let mut has_latency = false;
     // Output callbacks run briefly before the capture stream has filled the
@@ -711,7 +763,15 @@ where
                     out_shared.output_dev_us.store(dev_us, Ordering::Relaxed);
                 }
 
-                let got = consumer.pop_slice(&mut scratch[..frames]);
+                let read = reader.read(&mut consumer, &mut scratch[..frames]);
+                let got = read.got;
+                if read.skipped > 0 {
+                    // Forget the timestamps of the skipped blocks as well, so
+                    // the measured latency follows the trim.
+                    let stale = ts_consumer.occupied_len() * read.skipped / read.available;
+                    ts_consumer.skip(stale);
+                }
+                out_shared.played_blocks.fetch_add(1, Ordering::Relaxed);
                 let monitor = out_shared.monitor.load(Ordering::Relaxed);
                 for (i, frame) in data.chunks_mut(out_channels).enumerate() {
                     let value = if monitor && i < got { scratch[i] } else { 0.0 };
@@ -751,11 +811,7 @@ where
                 }
             },
             move |err: cpal::Error| {
-                if err.kind() == cpal::ErrorKind::Xrun {
-                    output_err_shared.record_device_xrun();
-                } else {
-                    output_err_shared.set_error(format!("erro na reprodução de áudio: {err}"));
-                }
+                output_err_shared.report_stream_error(StreamSource::Playback, &err);
             },
             None,
         )
@@ -821,6 +877,54 @@ mod tests {
         assert!(!is_virtual_cable_input(
             "Microphone (3- USB PnP Audio Device)"
         ));
+    }
+
+    #[test]
+    fn stream_errors_are_classified_by_severity() {
+        use cpal::ErrorKind;
+
+        let shared = SharedAudio::default();
+        let report = |source, kind: ErrorKind| shared.report_stream_error(source, &kind.into());
+
+        // Harmless reports never reach the UI.
+        report(StreamSource::Capture, ErrorKind::Xrun);
+        report(StreamSource::Playback, ErrorKind::RealtimeDenied);
+        report(StreamSource::Playback, ErrorKind::DeviceChanged);
+        assert_eq!(shared.device_xruns(), 1);
+        assert_eq!(shared.take_error(), None);
+
+        // Default device changed: the stream may still be running.
+        report(StreamSource::Playback, ErrorKind::StreamInvalidated);
+        assert!(!shared.take_error().unwrap().fatal);
+
+        // An unplugged device ends the stream and is not hidden by the
+        // default-device change Windows reports right after it.
+        report(StreamSource::Capture, ErrorKind::DeviceNotAvailable);
+        report(StreamSource::Playback, ErrorKind::StreamInvalidated);
+        let lost = shared.take_error().unwrap();
+        assert!(lost.fatal);
+        assert_eq!(lost.source, StreamSource::Capture);
+
+        // Errors of a stopped engine must not affect the next one.
+        report(StreamSource::Capture, ErrorKind::DeviceNotAvailable);
+        shared.reset_stats();
+        assert_eq!(shared.take_error(), None);
+    }
+
+    #[test]
+    fn boosted_effects_are_soft_limited() {
+        let mut chain = DspChain::new(48_000.0, DEFAULT_PITCH_WINDOW_MS);
+        let params = DspParams {
+            gain_db: 12.0,
+            ..DspParams::default()
+        };
+        let mut block: Vec<f32> = (0..48_000)
+            .map(|i| (i as f32 * 440.0 * std::f32::consts::TAU / 48_000.0).sin() * 0.9)
+            .collect();
+        chain.process_block(&mut block, &params);
+        assert!(block.iter().any(|x| x.abs() > 1.5), "gain should overshoot");
+        limit_block(&mut block);
+        assert!(block.iter().all(|x| x.abs() <= vc_dsp::SOFT_LIMIT_CEILING));
     }
 
     #[test]
