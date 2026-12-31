@@ -1069,7 +1069,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let mut manifest = RvcManifest {
-            name: "voz".into(),
+            name: "voice".into(),
             license: "MIT".into(),
             consent: "own voice".into(),
             ..RvcManifest::default()
@@ -1080,10 +1080,10 @@ mod tests {
             resolve_index_path(&dir, &manifest).unwrap().file_name().unwrap(),
             "other.index"
         );
-        fs::write(dir.join("added_IVF4_Flat_nprobe_1_voz.index"), b"x").unwrap();
+        fs::write(dir.join("added_IVF4_Flat_nprobe_1_voice.index"), b"x").unwrap();
         assert_eq!(
             resolve_index_path(&dir, &manifest).unwrap().file_name().unwrap(),
-            "added_IVF4_Flat_nprobe_1_voz.index"
+            "added_IVF4_Flat_nprobe_1_voice.index"
         );
         manifest.index_file = Some("other.index".into());
         assert_eq!(

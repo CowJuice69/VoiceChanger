@@ -107,7 +107,7 @@ pub struct ModelManifest {
     pub author: String,
     /// License of the model file (required, non-empty).
     pub license: String,
-    /// Consent / usage rights declaration, e.g. "voz própria" (required).
+    /// Consent / usage rights declaration, e.g. "own voice" (required).
     pub consent: String,
     /// Sample rate the model expects, or `0` for "any rate".
     pub sample_rate: u32,
@@ -142,10 +142,10 @@ impl ModelManifest {
     pub fn load(dir: &Path) -> Result<Self, NeuralError> {
         let path = dir.join(MANIFEST_FILE);
         let text = std::fs::read_to_string(&path).map_err(|err| {
-            NeuralError(format!("não foi possível ler {}: {err}", path.display()))
+            NeuralError(format!("could not read {}: {err}", path.display()))
         })?;
         let manifest: Self = serde_json::from_str(&text)
-            .map_err(|err| NeuralError(format!("model.json inválido: {err}")))?;
+            .map_err(|err| NeuralError(format!("invalid model.json: {err}")))?;
         manifest.validate()?;
         Ok(manifest)
     }
@@ -223,11 +223,11 @@ pub struct ModelEntry {
 pub fn ensure_demo_model(models_root: &Path) -> Result<PathBuf, NeuralError> {
     let dir = models_root.join(DEMO_MODEL_ID);
     std::fs::create_dir_all(&dir)
-        .map_err(|err| NeuralError(format!("falha ao criar {}: {err}", dir.display())))?;
+        .map_err(|err| NeuralError(format!("failed to create {}: {err}", dir.display())))?;
     std::fs::write(dir.join(MANIFEST_FILE), DEMO_MANIFEST_JSON)
-        .map_err(|err| NeuralError(format!("falha ao escrever model.json do demo: {err}")))?;
+        .map_err(|err| NeuralError(format!("failed to write the demo model.json: {err}")))?;
     std::fs::write(dir.join("model.onnx"), DEMO_MODEL_BYTES)
-        .map_err(|err| NeuralError(format!("falha ao escrever model.onnx do demo: {err}")))?;
+        .map_err(|err| NeuralError(format!("failed to write the demo model.onnx: {err}")))?;
     Ok(dir)
 }
 
@@ -311,7 +311,7 @@ impl LoadedModel {
                         Ok(runnable) => Runner::Tract(runnable),
                         Err(tract_err) => {
                             return Err(NeuralError(format!(
-                                "não foi possível carregar o modelo ONNX (ONNX Runtime: {ort_err}; tract CPU: {tract_err})"
+                                "could not load the ONNX model (ONNX Runtime: {ort_err}; tract CPU: {tract_err})"
                             )));
                         }
                     },
@@ -319,7 +319,7 @@ impl LoadedModel {
             }
             other => {
                 return Err(NeuralError(format!(
-                    "backend desconhecido: \"{other}\" (use auto, directml, ort-cpu ou tract)"
+                    "unknown backend: \"{other}\" (use auto, directml, ort-cpu or tract)"
                 )));
             }
         };
@@ -350,7 +350,7 @@ impl LoadedModel {
         let n = self.manifest.frame_samples;
         if frame.len() != n {
             return Err(NeuralError(format!(
-                "quadro com {} amostras, mas o modelo espera {n}",
+                "frame has {} samples, but the model expects {n}",
                 frame.len()
             )));
         }
@@ -1136,9 +1136,9 @@ mod tests {
 
     fn test_manifest() -> ModelManifest {
         ModelManifest {
-            name: "Teste".to_string(),
+            name: "Test".to_string(),
             license: "MIT".to_string(),
-            consent: "teste sintético".to_string(),
+            consent: "synthetic test".to_string(),
             frame_samples: 480,
             ..Default::default()
         }
@@ -1157,16 +1157,16 @@ mod tests {
     #[test]
     fn manifest_validation_requires_license_and_consent() {
         let mut manifest = ModelManifest {
-            name: "Modelo".to_string(),
+            name: "Model".to_string(),
             ..Default::default()
         };
-        assert!(manifest.validate().is_err(), "sem licença deve falhar");
+        assert!(manifest.validate().is_err(), "validation must fail without a license");
         manifest.license = "MIT".to_string();
-        assert!(manifest.validate().is_err(), "sem consent deve falhar");
-        manifest.consent = "voz própria".to_string();
+        assert!(manifest.validate().is_err(), "validation must fail without consent");
+        manifest.consent = "own voice".to_string();
         assert!(manifest.validate().is_ok());
 
-        manifest.model_file = "../fora.onnx".to_string();
+        manifest.model_file = "../outside.onnx".to_string();
         assert!(manifest.validate().is_err());
         manifest.model_file = "model.onnx".to_string();
         manifest.frame_samples = 0;
@@ -1175,7 +1175,7 @@ mod tests {
         manifest.sample_rate = 123;
         assert!(manifest.validate().is_err());
         manifest.sample_rate = 0;
-        manifest.backend = "gpu-magico".to_string();
+        manifest.backend = "magic-gpu".to_string();
         assert!(manifest.validate().is_err());
         manifest.backend = "auto".to_string();
         assert!(manifest.validate().is_ok());
@@ -1203,7 +1203,7 @@ mod tests {
             / input.len() as f32;
         assert!(
             mean_abs_diff > 1e-4,
-            "a rede é residual mas não deve ser identidade (diff médio {mean_abs_diff})"
+            "the network is residual but must not be the identity (mean diff {mean_abs_diff})"
         );
         let rms = |values: &[f32]| {
             (values.iter().map(|v| v * v).sum::<f32>() / values.len() as f32).sqrt()
@@ -1211,13 +1211,13 @@ mod tests {
         let ratio = rms(&output) / rms(&input);
         assert!(
             (0.2..2.0).contains(&ratio),
-            "energia de saída fora do esperado: razão {ratio}"
+            "output energy out of the expected range: ratio {ratio}"
         );
 
         let mut wrong_length = vec![0.0_f32; 100];
         assert!(model.infer(&mut wrong_length).is_err());
 
-        // O modelo é determinístico.
+        // The model is deterministic.
         let mut again = input.clone();
         model.infer(&mut again).unwrap();
         assert_eq!(again, output);
@@ -1230,12 +1230,12 @@ mod tests {
         let dir = temp_models_dir("broken");
         let demo = ensure_demo_model(&dir).unwrap();
 
-        // Manifest válido, ONNX ausente.
+        // Valid manifest, missing ONNX.
         std::fs::remove_file(demo.join("model.onnx")).unwrap();
         assert!(LoadedModel::load(&demo).is_err());
 
-        // ONNX corrompido.
-        std::fs::write(demo.join("model.onnx"), b"isto nao e um onnx").unwrap();
+        // Corrupt ONNX.
+        std::fs::write(demo.join("model.onnx"), b"this is not an onnx").unwrap();
         assert!(LoadedModel::load(&demo).is_err());
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -1246,7 +1246,7 @@ mod tests {
         let dir = temp_models_dir("rate");
         let demo = ensure_demo_model(&dir).unwrap();
 
-        // Reescreve o manifest exigindo 16 kHz para o modelo demo.
+        // Rewrites the manifest to require 16 kHz for the demo model.
         let mut manifest: ModelManifest = serde_json::from_str(DEMO_MANIFEST_JSON).unwrap();
         manifest.sample_rate = 16_000;
         std::fs::write(
@@ -1256,10 +1256,10 @@ mod tests {
         .unwrap();
 
         let err = match NeuralStream::spawn_from_dir(&demo, 48_000) {
-            Ok(_) => panic!("taxa incompatível deveria falhar"),
+            Ok(_) => panic!("incompatible sample rate should fail"),
             Err(err) => err,
         };
-        assert!(err.to_string().contains("16000"), "erro inesperado: {err}");
+        assert!(err.to_string().contains("16000"), "unexpected error: {err}");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1269,17 +1269,17 @@ mod tests {
         let dir = temp_models_dir("discover");
         ensure_demo_model(&dir).unwrap();
 
-        // Pasta inválida (sem model.json) e pasta com manifest inválido.
-        std::fs::create_dir_all(dir.join("vazia")).unwrap();
-        std::fs::create_dir_all(dir.join("invalida")).unwrap();
-        std::fs::write(dir.join("invalida").join(MANIFEST_FILE), "{ nada }").unwrap();
+        // Invalid folder (no model.json) and folder with an invalid manifest.
+        std::fs::create_dir_all(dir.join("empty")).unwrap();
+        std::fs::create_dir_all(dir.join("invalid")).unwrap();
+        std::fs::write(dir.join("invalid").join(MANIFEST_FILE), "{ empty }").unwrap();
 
-        // Cópia válida de um segundo modelo (mesmo ONNX demo, outro id).
-        let copy = dir.join("meu-modelo");
+        // Valid copy of a second model (same demo ONNX, different id).
+        let copy = dir.join("my-model");
         std::fs::create_dir_all(&copy).unwrap();
         std::fs::copy(dir.join("demo").join("model.onnx"), copy.join("model.onnx")).unwrap();
         let mut manifest: ModelManifest = serde_json::from_str(DEMO_MANIFEST_JSON).unwrap();
-        manifest.name = "Meu modelo".to_string();
+        manifest.name = "My model".to_string();
         std::fs::write(
             copy.join(MANIFEST_FILE),
             serde_json::to_string_pretty(&manifest).unwrap(),
@@ -1288,11 +1288,11 @@ mod tests {
 
         let entries = discover_models(&dir);
         let ids: Vec<&str> = entries.iter().map(|entry| entry.id.as_str()).collect();
-        assert_eq!(ids, vec!["demo", "meu-modelo"]);
-        assert_eq!(entries[1].manifest.name, "Meu modelo");
+        assert_eq!(ids, vec!["demo", "my-model"]);
+        assert_eq!(entries[1].manifest.name, "My model");
 
-        // Pasta inexistente não entra em pânico.
-        assert!(discover_models(&dir.join("nao-existe")).is_empty());
+        // A missing folder does not panic.
+        assert!(discover_models(&dir.join("does-not-exist")).is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1304,7 +1304,7 @@ mod tests {
 
         let frame = sine_frame(480);
 
-        // Referência (tract) e ONNX Runtime CPU devem concordar.
+        // Reference (tract) and ONNX Runtime CPU must agree.
         let mut expected = frame.clone();
         let mut tract_model = LoadedModel::load_with_backend(&demo, Some("tract")).unwrap();
         tract_model.infer(&mut expected).unwrap();
@@ -1320,7 +1320,7 @@ mod tests {
             .fold(0.0_f32, f32::max);
         assert!(
             max_diff < 1e-3,
-            "ONNX Runtime CPU deveria bater com o tract (diff máx {max_diff})"
+            "ONNX Runtime CPU should match tract (max diff {max_diff})"
         );
 
         let mut stream =
@@ -1331,10 +1331,10 @@ mod tests {
         assert!((stream.latency_ms() - 50.0).abs() < 0.01);
 
         let mut first = frame.clone();
-        stream.process_block(&mut first); // envia o quadro ao worker
+        stream.process_block(&mut first); // sends the frame to the worker
         std::thread::sleep(Duration::from_millis(60));
         let mut second = vec![0.0_f32; 480];
-        stream.process_block(&mut second); // deve receber a saída do primeiro quadro
+        stream.process_block(&mut second); // should receive the first frame's output
 
         let concatenated: Vec<f32> = first.iter().chain(second.iter()).copied().collect();
         let matched = concatenated.as_chunks::<480>().0.iter().any(|chunk| {
@@ -1345,11 +1345,11 @@ mod tests {
         });
         assert!(
             matched,
-            "a saída do worker deveria conter o quadro convertido pelo modelo"
+            "the worker output should contain the frame converted by the model"
         );
         assert!(
             !stream.stats().is_fallback(),
-            "não deveria cair em fallback"
+            "should not fall back"
         );
         assert!(stream.stats().frames_processed() >= 1);
         assert!(stream.stats().avg_inference_ms().is_some());
@@ -1364,13 +1364,13 @@ mod tests {
         let mut stream = NeuralStream::spawn_with(
             test_manifest(),
             48_000,
-            "teste".to_string(),
+            "test".to_string(),
             0,
-            |_frame, _stats| Err(NeuralError::new("falha proposital")),
+            |_frame, _stats| Err(NeuralError::new("intentional failure")),
         )
         .unwrap();
 
-        // Alimenta um quadro para o worker tentar inferir e falhar.
+        // Feeds one frame so the worker tries to infer and fails.
         let mut feed = vec![0.05_f32; 480];
         stream.process_block(&mut feed);
 
@@ -1380,7 +1380,7 @@ mod tests {
         }
         assert!(
             stream.stats().is_fallback(),
-            "fallback deveria ter sido ativado"
+            "fallback should have been activated"
         );
         assert!(
             stream
@@ -1394,10 +1394,10 @@ mod tests {
                 .stats()
                 .error()
                 .unwrap_or_default()
-                .contains("falha proposital")
+                .contains("intentional failure")
         );
 
-        // Depois do fallback o bloco precisa sair intacto (saída do DSP).
+        // After fallback the block must come out intact (DSP output).
         let original = vec![0.25_f32; 480];
         let mut block = original.clone();
         stream.process_block(&mut block);
@@ -1409,7 +1409,7 @@ mod tests {
         let mut stream = NeuralStream::spawn_with(
             test_manifest(),
             48_000,
-            "teste".to_string(),
+            "test".to_string(),
             0,
             |_frame, _stats| {
                 std::thread::sleep(Duration::from_millis(150));
@@ -1426,13 +1426,13 @@ mod tests {
                 fell_back = true;
                 break;
             }
-            // Dá tempo para o worker consumir o quadro de entrada e ficar
-            // preso na inferência lenta, sem encher a fila de entrada.
+            // Gives the worker time to consume the input frame and get stuck
+            // in slow inference without filling the input queue.
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(
             fell_back,
-            "worker travado deveria acionar fallback por underrun"
+            "a stalled worker should trigger a fallback on underrun"
         );
         assert!(
             stream
@@ -1447,7 +1447,7 @@ mod tests {
         stream.process_block(&mut block);
         assert_eq!(
             block, original,
-            "após fallback o bloco deve ficar com o DSP"
+            "after fallback the block must stay with the DSP"
         );
     }
 
@@ -1456,7 +1456,7 @@ mod tests {
         let mut stream = NeuralStream::spawn_with(
             test_manifest(),
             48_000,
-            "teste".to_string(),
+            "test".to_string(),
             0,
             |_frame, _stats| {
                 std::thread::sleep(Duration::from_millis(150));
@@ -1465,7 +1465,7 @@ mod tests {
         )
         .unwrap();
 
-        // Blocos maiores que um quadro enchem o anel de entrada rapidamente.
+        // Blocks larger than one frame fill the input ring quickly.
         let mut fell_back = false;
         for _ in 0..10 {
             let mut block = vec![0.1_f32; 1024];
@@ -1477,7 +1477,7 @@ mod tests {
         }
         assert!(
             fell_back,
-            "worker lento deveria acionar fallback por fila cheia"
+            "a slow worker should trigger a fallback because the queue is full"
         );
         // Depending on worker start-up timing, the slow worker is detected by
         // the input ring overflowing ("queue full") or by startup underruns
@@ -1493,7 +1493,7 @@ mod tests {
         stream.process_block(&mut block);
         assert_eq!(
             block, original,
-            "após fallback o bloco deve ficar com o DSP"
+            "after fallback the block must stay with the DSP"
         );
     }
 

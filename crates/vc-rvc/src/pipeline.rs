@@ -559,7 +559,7 @@ impl RvcPipeline {
                 ("ds", OrtInput::i64(&[1], vec![self.manifest.speaker_id])),
                 ("rnd", OrtInput::f32(&[1, LATENT_CHANNELS, t_frames], rnd)),
             ])
-            .map_err(|err| RvcError::new(format!("gerador RVC: {err}")))?
+            .map_err(|err| RvcError::new(format!("RVC generator: {err}")))?
             .into_iter()
             .next()
             .ok_or_else(|| RvcError::new("RVC generator returned no output"))?;
@@ -603,10 +603,10 @@ mod tests {
 
     fn valid_manifest() -> RvcManifest {
         RvcManifest {
-            name: "Voz teste".to_string(),
-            description: "teste".to_string(),
+            name: "Test voice".to_string(),
+            description: "test".to_string(),
             license: "MIT".to_string(),
-            consent: "voz sintética de teste".to_string(),
+            consent: "synthetic test voice".to_string(),
             ..Default::default()
         }
     }
@@ -626,41 +626,41 @@ mod tests {
         manifest.validate().unwrap();
 
         manifest.license.clear();
-        assert!(manifest.validate().is_err(), "sem licença deve falhar");
+        assert!(manifest.validate().is_err(), "validation must fail without a license");
         manifest.license = "MIT".into();
 
         manifest.consent.clear();
-        assert!(manifest.validate().is_err(), "sem consent deve falhar");
-        manifest.consent = "voz própria".into();
+        assert!(manifest.validate().is_err(), "validation must fail without consent");
+        manifest.consent = "own voice".into();
 
         manifest.hop_length = 333;
-        assert!(manifest.validate().is_err(), "hop deve ser sample_rate/100");
+        assert!(manifest.validate().is_err(), "hop length must be sample_rate/100");
         manifest.hop_length = 400;
 
         manifest.content_dim = 256;
-        assert!(manifest.validate().is_err(), "só 768 é suportado");
+        assert!(manifest.validate().is_err(), "only 768 is supported");
         manifest.content_dim = 768;
 
         manifest.f0 = false;
-        assert!(manifest.validate().is_err(), "nono ainda não suportado");
+        assert!(manifest.validate().is_err(), "nono is not supported yet");
         manifest.f0 = true;
 
-        manifest.generator_file = "../fora.onnx".into();
+        manifest.generator_file = "../outside.onnx".into();
         assert!(manifest.validate().is_err());
-        manifest.generator_file = "voz.onnx".into();
+        manifest.generator_file = "voice.onnx".into();
         manifest.validate().unwrap();
     }
 
     #[test]
     fn manifest_load_accepts_utf8_bom() {
         let dir = temp_root("bom");
-        let pack = dir.join("voz");
+        let pack = dir.join("voice");
         std::fs::create_dir_all(&pack).unwrap();
         let mut text = String::from("\u{feff}");
         text.push_str(&serde_json::to_string(&valid_manifest()).unwrap());
         std::fs::write(pack.join(RVC_MANIFEST_FILE), text).unwrap();
         let loaded = RvcManifest::load(&pack).unwrap();
-        assert_eq!(loaded.name, "Voz teste");
+        assert_eq!(loaded.name, "Test voice");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -668,38 +668,38 @@ mod tests {
     fn discovery_finds_valid_packs_and_ignores_invalid_ones() {
         let root = temp_root("discover");
         let rvc = root.join(RVC_DIR);
-        write_pack(&rvc.join("voz_a"), &valid_manifest());
+        write_pack(&rvc.join("voice_a"), &valid_manifest());
         let mut other = valid_manifest();
-        other.name = "Outra voz".into();
-        write_pack(&rvc.join("z_voz"), &other);
-        // Pasta sem rvc.json e pasta com manifesto inválido.
-        std::fs::create_dir_all(rvc.join("vazia")).unwrap();
-        std::fs::create_dir_all(rvc.join("invalida")).unwrap();
-        std::fs::write(rvc.join("invalida").join(RVC_MANIFEST_FILE), "{ nada").unwrap();
+        other.name = "Other voice".into();
+        write_pack(&rvc.join("z_voice"), &other);
+        // Folder without rvc.json and folder with an invalid manifest.
+        std::fs::create_dir_all(rvc.join("empty")).unwrap();
+        std::fs::create_dir_all(rvc.join("invalid")).unwrap();
+        std::fs::write(rvc.join("invalid").join(RVC_MANIFEST_FILE), "{ empty").unwrap();
 
         let entries = discover_rvc_models(&root);
         let ids: Vec<&str> = entries.iter().map(|entry| entry.id.as_str()).collect();
-        assert_eq!(ids, vec!["voz_a", "z_voz"]);
-        assert_eq!(entries[1].manifest.name, "Outra voz");
+        assert_eq!(ids, vec!["voice_a", "z_voice"]);
+        assert_eq!(entries[1].manifest.name, "Other voice");
         assert_eq!(
-            find_rvc_model(&root, "voz_a").unwrap().manifest.name,
-            "Voz teste"
+            find_rvc_model(&root, "voice_a").unwrap().manifest.name,
+            "Test voice"
         );
-        assert!(find_rvc_model(&root, "nao_existe").is_none());
-        assert!(discover_rvc_models(&root.join("sem_pasta")).is_empty());
+        assert!(find_rvc_model(&root, "does_not_exist").is_none());
+        assert!(discover_rvc_models(&root.join("no_folder")).is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
     fn pipeline_load_reports_missing_model_files() {
         let root = temp_root("missing");
-        let pack = root.join("voz");
+        let pack = root.join("voice");
         write_pack(&pack, &valid_manifest());
         std::fs::write(pack.join("generator.onnx"), b"fake").unwrap();
         let shared = root.join("base");
         std::fs::create_dir_all(&shared).unwrap();
         let err = match RvcPipeline::load_from_pack(&pack, &shared, Backend::Cpu) {
-            Ok(_) => panic!("arquivos base ausentes deveriam falhar"),
+            Ok(_) => panic!("missing base files should fail"),
             Err(err) => err,
         };
         assert!(err.to_string().contains("not found"), "{err}");

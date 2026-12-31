@@ -410,7 +410,7 @@ pub(crate) fn pick_input_device(host: &cpal::Host) -> Result<cpal::Device, Audio
                     .find(|device| !is_virtual_cable_input(&device.to_string()))
             });
             real_input.or(fallback).ok_or_else(|| {
-                AudioError("nenhum dispositivo de entrada (microfone) encontrado".into())
+                AudioError("no input device (microphone) found".into())
             })
         }
     }
@@ -448,7 +448,7 @@ impl AudioEngine {
             Some(device) => device,
             None => {
                 return Err(AudioError(
-                    "nenhum dispositivo de saída (alto-falante/fone) encontrado".into(),
+                    "no output device (speaker/headphones) found".into(),
                 ));
             }
         };

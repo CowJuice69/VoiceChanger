@@ -369,7 +369,7 @@ pub fn find_sibling_index(model_path: &Path) -> Option<PathBuf> {
     vc_rvc::find_index_in_dir(model_path.parent()?)
 }
 
-/// Turns a display name into a safe folder id (`egirl`, `minha-voz`, ...).
+/// Turns a display name into a safe folder id (`egirl`, `my-voice`, ...).
 pub fn slugify(name: &str) -> String {
     fn fold(ch: char) -> char {
         match ch {
@@ -480,7 +480,7 @@ mod tests {
     #[test]
     fn slugify_folds_accents_and_separators() {
         assert_eq!(slugify("Egirl"), "egirl");
-        assert_eq!(slugify("  Minha Voz (RVC v2 48k)  "), "minha-voz-rvc-v2-48k");
+        assert_eq!(slugify("  My Voice (RVC v2 48k)  "), "my-voice-rvc-v2-48k");
         assert_eq!(slugify("Coração Ação"), "coracao-acao");
         assert_eq!(slugify("!!!"), "voice");
         assert!(slugify(&"a".repeat(80)).len() <= 40);

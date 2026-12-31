@@ -1,12 +1,12 @@
 //! Offline streaming comparison: converts the same WAV in four ways so the
 //! chunk seams can be compared by ear (and checked with a simple metric).
 //!
-//! 1. `inteiro`   — whole file in one RVC pass (reference, no seams);
-//! 2. `antigo`    — blocks of `chunk_ms` with 20 ms lookahead, no left context,
+//! 1. `whole`     — whole file in one RVC pass (reference, no seams);
+//! 2. `old`       — blocks of `chunk_ms` with 20 ms lookahead, no left context,
 //!    no SOLA (the previous streaming behavior);
-//! 3. `contexto`  — the new plan (left context + 20–40 ms lookahead) without
+//! 3. `context`   — the new plan (left context + 20–40 ms lookahead) without
 //!    the SOLA alignment search;
-//! 4. `novo`      — the full new plan (left context + SOLA + correlation-aware
+//! 4. `new`       — the full new plan (left context + SOLA + correlation-aware
 //!    crossfade).
 //!
 //! Usage:
@@ -21,7 +21,7 @@ use vc_ort::Backend;
 use vc_rvc::{RvcManifest, RvcPipeline, StreamPlan, StreamProcessor, dsp, stream_plan};
 
 fn read_wav_mono(path: &Path) -> (Vec<f32>, u32) {
-    let mut reader = hound::WavReader::open(path).expect("falha ao abrir WAV de entrada");
+    let mut reader = hound::WavReader::open(path).expect("failed to open input WAV");
     let spec = reader.spec();
     let rate = spec.sample_rate;
     let samples: Vec<f32> = match (spec.sample_format, spec.bits_per_sample) {
@@ -34,7 +34,7 @@ fn read_wav_mono(path: &Path) -> (Vec<f32>, u32) {
             .map(|s| s.unwrap() as f32 / 8_388_608.0)
             .collect(),
         (hound::SampleFormat::Float, 32) => reader.samples::<f32>().map(|s| s.unwrap()).collect(),
-        other => panic!("formato WAV não suportado: {other:?}"),
+        other => panic!("unsupported WAV format: {other:?}"),
     };
     if spec.channels <= 1 {
         return (samples, rate);
@@ -53,7 +53,7 @@ fn write_wav(path: &Path, samples: &[f32]) {
         bits_per_sample: 16,
         sample_format: hound::SampleFormat::Int,
     };
-    let mut writer = hound::WavWriter::create(path, spec).expect("falha ao criar WAV");
+    let mut writer = hound::WavWriter::create(path, spec).expect("failed to create WAV");
     for &sample in samples {
         let clamped = (sample.clamp(-1.0, 1.0) * 32767.0) as i16;
         writer.write_sample(clamped).unwrap();
@@ -95,7 +95,7 @@ fn run_chunked(
                 convert_secs += start.elapsed().as_secs_f32();
                 result
             })
-            .expect("falha na conversão em blocos");
+            .expect("chunked conversion failed");
         output.extend_from_slice(&frame);
         shifts.push(processor.last_shift_samples());
     }
@@ -249,7 +249,7 @@ fn main() {
     }
     if positional.len() < 3 {
         eprintln!(
-            "uso: compare_stream <pack_dir> <shared_dir> <input.wav> [--chunk-ms 300] \
+            "usage: compare_stream <pack_dir> <shared_dir> <input.wav> [--chunk-ms 300] \
              [--backend directml|auto|cpu] [--out-dir DIR]"
         );
         std::process::exit(2);
@@ -263,13 +263,13 @@ fn main() {
     let input = dsp::resample(&mono, input_rate, rate);
     let seconds = input.len() as f32 / rate as f32;
     println!(
-        "entrada: {} ({:.2} s, {} amostras @ {rate} Hz) — bloco {chunk_ms} ms",
+        "input: {} ({:.2} s, {} samples @ {rate} Hz) — block {chunk_ms} ms",
         input_path.display(),
         seconds,
         input.len()
     );
 
-    let manifest = RvcManifest::load(&pack).expect("manifesto inválido");
+    let manifest = RvcManifest::load(&pack).expect("invalid manifest");
     let load_start = Instant::now();
     let mut pipeline = RvcPipeline::load(
         &pack.join(&manifest.generator_file),
@@ -277,29 +277,29 @@ fn main() {
         &shared,
         backend,
     )
-    .expect("falha ao carregar o pipeline RVC");
+    .expect("failed to load the RVC pipeline");
     println!(
-        "pipeline carregado em {:.2} s — backend {}\n",
+        "pipeline loaded in {:.2} s — backend {}\n",
         load_start.elapsed().as_secs_f32(),
         pipeline.backend_name()
     );
 
-    std::fs::create_dir_all(&out_dir).expect("falha ao criar pasta de saída");
+    std::fs::create_dir_all(&out_dir).expect("failed to create output folder");
     let stem = input_path
         .file_stem()
         .and_then(|s| s.to_str())
-        .unwrap_or("entrada")
+        .unwrap_or("input")
         .to_string();
 
     // Reference: whole file in one pass.
     let start = Instant::now();
     let reference = pipeline
         .convert(&input, rate, 0.0)
-        .expect("falha na conversão inteira");
+        .expect("whole-file conversion failed");
     let reference_secs = start.elapsed().as_secs_f32();
-    write_wav(&out_dir.join(format!("{stem}_inteiro.wav")), &reference);
+    write_wav(&out_dir.join(format!("{stem}_whole.wav")), &reference);
     println!(
-        "inteiro  : {:.2} s de processamento ({:.2}x tempo real) | RMS {:.4} | pico {:.3}",
+        "whole    : {:.2} s of processing ({:.2}x real time) | RMS {:.4} | peak {:.3}",
         reference_secs,
         reference_secs / seconds,
         rms(&reference),
@@ -318,9 +318,9 @@ fn main() {
         ..new_plan
     };
     let variants: [(&str, StreamPlan); 3] = [
-        ("antigo", old_plan),
-        ("contexto", context_plan),
-        ("novo", new_plan),
+        ("old", old_plan),
+        ("context", context_plan),
+        ("new", new_plan),
     ];
 
     for (name, plan) in variants {
@@ -334,8 +334,8 @@ fn main() {
         let max_shift = shifts.iter().copied().max().unwrap_or(0);
         let mean_shift = shifts.iter().sum::<usize>() as f32 / shifts.len().max(1) as f32;
         println!(
-            "{name:<9}: janela {:.0} ms (C {:.0} + L {:.0} + H {:.0}) | {:.2} s totais ({:.0} ms/bloco; conversão {:.0} ms/bloco) | \
-             RMS {:.4} | SOLA shift médio {:.1} ms / máx {:.1} ms",
+            "{name:<9}: window {:.0} ms (C {:.0} + L {:.0} + H {:.0}) | {:.2} s total ({:.0} ms/block; conversion {:.0} ms/block) | \
+             RMS {:.4} | SOLA shift mean {:.1} ms / max {:.1} ms",
             plan.window_samples() as f32 * 1000.0 / rate as f32,
             plan.chunk_samples as f32 * 1000.0 / rate as f32,
             plan.lookahead_samples as f32 * 1000.0 / rate as f32,
@@ -348,10 +348,10 @@ fn main() {
             max_shift as f32 * 1000.0 / rate as f32,
         );
         println!(
-            "           distância espectral vs inteiro (dB): corpo mediana {:.2} / p95 {:.2} | \
-             emendas ({} quadros) mediana {:.2} / p95 {:.2} / pior {:.2}",
+            "           spectral distance vs whole (dB): body median {:.2} / p95 {:.2} | \
+             seams ({} frames) median {:.2} / p95 {:.2} / worst {:.2}",
             lsd.body_median, lsd.body_p95, lsd.seam_frames, lsd.seam_median, lsd.seam_p95, lsd.seam_worst
         );
     }
-    println!("\nWAVs salvos em {}", out_dir.display());
+    println!("\nWAVs saved to {}", out_dir.display());
 }

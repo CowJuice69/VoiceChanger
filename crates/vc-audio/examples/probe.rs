@@ -72,7 +72,7 @@ fn main() {
         match vc_neural::ensure_demo_model(&models_root) {
             Ok(dir) => Some(dir),
             Err(err) => {
-                eprintln!("erro ao preparar o modelo neural demo: {err}");
+                eprintln!("error preparing the demo neural model: {err}");
                 std::process::exit(1);
             }
         }
@@ -112,22 +112,22 @@ fn main() {
     ) {
         Ok(engine) => engine,
         Err(err) => {
-            eprintln!("erro: {err}");
+            eprintln!("error: {err}");
             std::process::exit(1);
         }
     };
 
     let info = &engine.info;
     println!(
-        "Entrada : {} ({} Hz, {} ch, {})",
+        "Input   : {} ({} Hz, {} ch, {})",
         info.input_name, info.input_rate, info.input_channels, info.input_format
     );
     println!(
-        "Saída   : {} ({} Hz, {} ch, {})",
+        "Output  : {} ({} Hz, {} ch, {})",
         info.output_name, info.output_rate, info.output_channels, info.output_format
     );
     let dsp_ms = estimate_dsp_latency_ms(info.input_rate as f32, &params);
-    println!("DSP estimado (parâmetros atuais): {dsp_ms:.2} ms");
+    println!("Estimated DSP (current parameters): {dsp_ms:.2} ms");
 
     let neural_ms = match (&info.neural_name, engine.neural_stats()) {
         (Some(name), Some(stats)) if !stats.is_fallback() => {
@@ -135,24 +135,24 @@ fn main() {
                 .latency_ms()
                 .unwrap_or_else(|| info.neural_latency_ms.unwrap_or(0.0));
             let backend = info.neural_backend.as_deref().unwrap_or("neural");
-            println!("Neural  : {name} [{backend}] (bloco/folga: {ms:.2} ms)");
+            println!("Neural  : {name} [{backend}] (block/cushion: {ms:.2} ms)");
             ms
         }
         _ => 0.0,
     };
     if let Some(warning) = &info.neural_warning {
-        println!("Aviso neural: {warning}");
+        println!("Neural warning: {warning}");
     }
 
     println!(
-        "Dispositivos de saída visíveis: {}",
+        "Visible output devices: {}",
         vc_audio::output_device_names().join(" | ")
     );
     println!(
-        "Dispositivos de entrada visíveis: {}",
+        "Visible input devices: {}",
         vc_audio::input_device_names().join(" | ")
     );
-    println!("Medindo por 3 s (monitor DESLIGADO — sem som)...");
+    println!("Measuring for 3 s (monitor OFF — no sound)...");
 
     let mut callbacks = Vec::new();
     let mut totals = Vec::new();
@@ -179,7 +179,7 @@ fn main() {
             totals.push(total);
         }
         println!(
-            "t={:.1}s  callbacks={}  disp.entrada={}  disp.saída={}  inferência={:.1} ms  total≈{}  xruns={}  blocos={}",
+            "t={:.1}s  callbacks={}  in_dev={}  out_dev={}  inference={:.1} ms  total≈{}  xruns={}  blocks={}",
             step as f32 * 0.5,
             cb.map(|ms| format!("{ms:.2} ms"))
                 .unwrap_or_else(|| "—".into()),
@@ -201,30 +201,30 @@ fn main() {
 
     if let Some(stats) = engine.neural_stats() {
         println!(
-            "Neural stats: frames={} inferência_média={} fallback={} underruns={} erro={:?}",
+            "Neural stats: frames={} avg_inference={} fallback={} underruns={} error={:?}",
             stats.frames_processed(),
             stats
                 .avg_inference_ms()
                 .map(|ms| format!("{ms:.3} ms"))
                 .unwrap_or_else(|| "—".into()),
-            stats.fallback_reason().unwrap_or("não"),
+            stats.fallback_reason().unwrap_or("none"),
             stats.underrun_samples(),
             stats.error(),
         );
     }
 
     if let Some(median) = median(&mut callbacks) {
-        println!("Latência mediana dos callbacks: {median:.2} ms");
+        println!("Median callback latency: {median:.2} ms");
     } else {
-        println!("Nenhuma medição de latência (o stream de entrada não produziu blocos).");
+        println!("No latency measurement (the input stream produced no blocks).");
     }
     if let Some(median) = median(&mut totals) {
         println!(
-            "Latência total estimada (callbacks + DSP + bloco/folga neural + inferência + buffers dos dispositivos): {median:.0} ms"
+            "Estimated total latency (callbacks + DSP + neural block/cushion + inference + device buffers): {median:.0} ms"
         );
     }
     println!(
-        "Pico de entrada: {:.1} dBFS",
+        "Input peak: {:.1} dBFS",
         peak_dbfs(shared.input_peak())
     );
     drop(engine);

@@ -388,7 +388,7 @@ fn vertical_gradient(
 
 // ----- buttons --------------------------------------------------------------
 
-/// Ghost button with an amber bolt icon (e.g. "Latência mínima").
+/// Ghost button with an amber bolt icon (e.g. "Minimum latency").
 pub fn ghost_button(ui: &mut Ui, label: &str) -> Response {
     let font = semibold(12.5);
     let color = Color32::from_rgb(219, 227, 235);
@@ -470,7 +470,7 @@ pub fn chip_button(ui: &mut Ui, label: &str, selected: bool) -> Response {
     resp.on_hover_cursor(CursorIcon::PointingHand)
 }
 
-/// Segmented tab with a small badge pill (`Efeitos de voz [rápido]`).
+/// Segmented tab with a small badge pill (`Voice effects [fast]`).
 pub fn tab_button(ui: &mut Ui, width: f32, title: &str, badge: &str, active: bool) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(width, 42.0), Sense::click());
     let hovered = resp.hovered();
@@ -1137,7 +1137,7 @@ pub fn collapsible_header(ui: &mut Ui, title: &str, summary: &str, open: bool) -
 
 // ----- footer ---------------------------------------------------------------
 
-/// Collapsible "Avançado e diagnóstico" toggle row.
+/// Collapsible "Advanced & diagnostics" toggle row.
 pub fn advanced_toggle(ui: &mut Ui, lang: Lang, open: bool) -> Response {
     let main_galley = ui.painter().layout_no_wrap(
         lang.t("Advanced & diagnostics", "Avançado e diagnóstico")

@@ -27,10 +27,10 @@ fn main() {
     let mut noise_filter = false;
     let mut backend = Backend::Auto;
     let mut manifest = RvcManifest {
-        name: "Voz de teste".to_string(),
-        description: "Teste offline".to_string(),
-        license: "MIT (repositório de origem)".to_string(),
-        consent: "Modelo de teste local".to_string(),
+        name: "Test voice".to_string(),
+        description: "Offline test".to_string(),
+        license: "MIT (source repository)".to_string(),
+        consent: "Local test model".to_string(),
         ..Default::default()
     };
 
@@ -64,7 +64,7 @@ fn main() {
                     _ => Backend::Auto,
                 }
             }
-            other => eprintln!("argumento ignorado: {other}"),
+            other => eprintln!("ignored argument: {other}"),
         }
         i += 1;
     }
@@ -73,13 +73,13 @@ fn main() {
         (generator, shared, input, output)
     else {
         eprintln!(
-            "uso: convert_wav --generator <modelo.onnx> --shared <pasta_base> --input <in.wav> --output <out.wav> [--transpose 0] [--index-rate 0.75] [--protect 0.5] [--rms-mix 1.0] [--noise-filter] [--backend auto|directml|ort-cpu] [--sample-rate 40000] [--hop 400]"
+            "usage: convert_wav --generator <model.onnx> --shared <base_dir> --input <in.wav> --output <out.wav> [--transpose 0] [--index-rate 0.75] [--protect 0.5] [--rms-mix 1.0] [--noise-filter] [--backend auto|directml|ort-cpu] [--sample-rate 40000] [--hop 400]"
         );
         std::process::exit(2);
     };
 
     // Read input WAV (mono; stereo is downmixed).
-    let mut reader = hound::WavReader::open(&input).expect("falha ao abrir WAV de entrada");
+    let mut reader = hound::WavReader::open(&input).expect("failed to open input WAV");
     let spec = reader.spec();
     let input_rate = spec.sample_rate;
     let samples: Vec<f32> = match (spec.sample_format, spec.bits_per_sample) {
@@ -92,7 +92,7 @@ fn main() {
             .map(|s| s.unwrap() as f32 / 8_388_608.0)
             .collect(),
         (hound::SampleFormat::Float, 32) => reader.samples::<f32>().map(|s| s.unwrap()).collect(),
-        other => panic!("formato WAV não suportado: {other:?}"),
+        other => panic!("unsupported WAV format: {other:?}"),
     };
     let mono: Vec<f32> = if spec.channels > 1 {
         samples
@@ -103,7 +103,7 @@ fn main() {
         samples
     };
     println!(
-        "entrada: {} ({} Hz, {} canais, {:.2} s, {} amostras mono)",
+        "input: {} ({} Hz, {} channels, {:.2} s, {} mono samples)",
         input.display(),
         input_rate,
         spec.channels,
@@ -121,9 +121,9 @@ fn main() {
 
     let load_start = Instant::now();
     let mut pipeline = RvcPipeline::load(&generator, manifest.clone(), &shared, backend)
-        .expect("falha ao carregar o pipeline RVC");
+        .expect("failed to load the RVC pipeline");
     println!(
-        "pipeline carregado em {:.2} s — backend do gerador: {}",
+        "pipeline loaded in {:.2} s — generator backend: {}",
         load_start.elapsed().as_secs_f32(),
         pipeline.backend_name()
     );
@@ -139,35 +139,35 @@ fn main() {
     pipeline.set_noise_filter(noise_filter);
     match pipeline.index_vectors() {
         Some(vectors) => println!(
-            "índice FAISS: {vectors} vetores — index_rate {:.2}, protect {:.2} (0,50 = desligado)",
+            "FAISS index: {vectors} vectors — index_rate {:.2}, protect {:.2} (0.50 = off)",
             pipeline.index_rate(),
             pipeline.protect()
         ),
-        None => println!("índice FAISS: nenhum (a pasta do modelo não tem .index)"),
+        None => println!("FAISS index: none (the model folder has no .index)"),
     }
     println!(
-        "controlo de ruído: rms_mix_rate {:.2}, filtro passa-altas/passa-baixas {}",
+        "noise control: rms_mix_rate {:.2}, high-pass/low-pass filter {}",
         pipeline.rms_mix_rate(),
-        if pipeline.noise_filter() { "ligado" } else { "desligado" }
+        if pipeline.noise_filter() { "on" } else { "off" }
     );
 
     let start = Instant::now();
     let converted = pipeline
         .convert(&input_48k, engine_rate, transpose)
-        .expect("falha na conversão RVC");
+        .expect("RVC conversion failed");
     let elapsed = start.elapsed().as_secs_f32();
 
     let rms = |x: &[f32]| (x.iter().map(|v| v * v).sum::<f32>() / x.len().max(1) as f32).sqrt();
     let peak = |x: &[f32]| x.iter().fold(0.0_f32, |m, v| m.max(v.abs()));
     println!(
-        "convertido em {:.2} s ({:.2}x tempo real) — {} amostras a {} Hz",
+        "converted in {:.2} s ({:.2}x real time) — {} samples at {} Hz",
         elapsed,
         elapsed / (mono.len() as f32 / input_rate as f32),
         converted.len(),
         engine_rate
     );
     println!(
-        "RMS entrada {:.4} / saída {:.4} | pico saída {:.3} | NaN/inf: {}",
+        "input RMS {:.4} / output RMS {:.4} | output peak {:.3} | NaN/inf: {}",
         rms(&input_48k),
         rms(&converted),
         peak(&converted),
@@ -180,11 +180,11 @@ fn main() {
         bits_per_sample: 16,
         sample_format: hound::SampleFormat::Int,
     };
-    let mut writer = hound::WavWriter::create(&output, out_spec).expect("falha ao criar WAV");
+    let mut writer = hound::WavWriter::create(&output, out_spec).expect("failed to create WAV");
     for &sample in &converted {
         let clamped = (sample.clamp(-1.0, 1.0) * 32767.0) as i16;
         writer.write_sample(clamped).unwrap();
     }
     writer.finalize().unwrap();
-    println!("saída salva em {}", output.display());
+    println!("output saved to {}", output.display());
 }

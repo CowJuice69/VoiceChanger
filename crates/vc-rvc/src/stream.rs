@@ -687,7 +687,7 @@ mod tests {
 
     #[test]
     fn options_default_chunk_is_300ms_quality() {
-        let options = RvcStreamOptions::new(PathBuf::from("modelo"), PathBuf::from("base"));
+        let options = RvcStreamOptions::new(PathBuf::from("model"), PathBuf::from("base"));
         assert_eq!(options.chunk_ms, 300);
         assert_eq!(options.transpose_semitones, 0.0);
         assert_eq!(options.index_rate, crate::DEFAULT_INDEX_RATE);
@@ -905,7 +905,7 @@ mod tests {
                 .fold(0.0_f32, f32::max);
             assert!(
                 max_error < 1e-4,
-                "chunk {chunk_ms} ms: erro máximo {max_error} após o overlap inicial"
+                "chunk {chunk_ms} ms: max error {max_error} after the initial overlap"
             );
         }
     }
@@ -937,7 +937,7 @@ mod tests {
         let aligned_rms = overlap_mid_rms(&out);
         assert!(
             (aligned_rms - sine_rms).abs() < 0.05 * sine_rms,
-            "SOLA deveria manter a amplitude no overlap; RMS {aligned_rms:.3} (seno {sine_rms:.3})"
+            "SOLA should keep the amplitude across the overlap; RMS {aligned_rms:.3} (sine {sine_rms:.3})"
         );
         assert_eq!(with_sola.last_shift_samples(), 120);
         assert!(with_sola.last_correlation() > 0.99);
@@ -952,7 +952,7 @@ mod tests {
         let cancelled_rms = overlap_mid_rms(&out);
         assert!(
             cancelled_rms < 0.6 * sine_rms,
-            "sem SOLA o overlap deveria cancelar; RMS {cancelled_rms:.3} (seno {sine_rms:.3})"
+            "without SOLA the overlap should cancel; RMS {cancelled_rms:.3} (sine {sine_rms:.3})"
         );
         assert_eq!(plain.last_shift_samples(), 0);
     }
@@ -970,7 +970,7 @@ mod tests {
                 let w_out = (1.0 - g * g * (1.0 - rho * rho)).max(0.0).sqrt() - rho * g;
                 // Power of w_out·a + w_in·b for two unit signals with correlation rho.
                 let power = w_out * w_out + w_in * w_in + 2.0 * rho * w_out * w_in;
-                assert!((power - 1.0).abs() < 2e-3, "rho {rho} i {i}: potência {power}");
+                assert!((power - 1.0).abs() < 2e-3, "rho {rho} i {i}: power {power}");
                 if i == 0 {
                     power_at_start = w_out;
                 }
@@ -987,7 +987,7 @@ mod tests {
             let g0 = g0.sin();
             assert!(
                 (power_at_start - (1.0 - rho * g0)).abs() < 5e-3,
-                "rho {rho}: w_out inicial {power_at_start}"
+                "rho {rho}: initial w_out {power_at_start}"
             );
             assert!(power_at_end > 0.99);
             // Aligned signals sum to 1 (no bump); uncorrelated ones get the
@@ -1042,11 +1042,11 @@ mod tests {
     #[test]
     fn missing_model_folder_is_rejected() {
         let options = RvcStreamOptions::new(
-            PathBuf::from("nao-existe-modelo-rvc"),
-            PathBuf::from("nao-existe-base"),
+            PathBuf::from("does-not-exist-rvc-model"),
+            PathBuf::from("does-not-exist-base"),
         );
         let err = match spawn_rvc_stream(&options, 48_000) {
-            Ok(_) => panic!("pasta inexistente deveria falhar"),
+            Ok(_) => panic!("missing folder should fail"),
             Err(err) => err,
         };
         assert!(err.to_string().contains("not found"), "{err}");

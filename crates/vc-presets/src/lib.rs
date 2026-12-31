@@ -542,7 +542,7 @@ mod tests {
         // two new built-ins appended and saved back.
         let mut with_custom = legacy.clone();
         with_custom.push(Preset {
-            name: "Meu efeito".to_string(),
+            name: "My effect".to_string(),
             reverb_mix: 0.5,
             ..Preset::default()
         });
@@ -620,8 +620,8 @@ mod tests {
 
     #[test]
     fn missing_fields_fall_back_to_defaults() {
-        let parsed = Preset::from_json(r#"{"name": "Só pitch", "pitch_semitones": 3}"#).unwrap();
-        assert_eq!(parsed.name, "Só pitch");
+        let parsed = Preset::from_json(r#"{"name": "Pitch only", "pitch_semitones": 3}"#).unwrap();
+        assert_eq!(parsed.name, "Pitch only");
         assert_eq!(parsed.pitch_semitones, 3.0);
         assert_eq!(
             parsed.gate_threshold_db,
@@ -633,8 +633,8 @@ mod tests {
 
     #[test]
     fn unknown_fields_are_ignored() {
-        let parsed = Preset::from_json(r#"{"name": "Futuro", "neural_model": "x"}"#).unwrap();
-        assert_eq!(parsed.name, "Futuro");
+        let parsed = Preset::from_json(r#"{"name": "Future", "neural_model": "x"}"#).unwrap();
+        assert_eq!(parsed.name, "Future");
     }
 
     #[test]
@@ -657,7 +657,7 @@ mod tests {
 
         let mut edited = created.clone();
         edited.push(Preset {
-            name: "Meu efeito".to_string(),
+            name: "My effect".to_string(),
             reverb_mix: 0.5,
             ..Preset::default()
         });
@@ -665,7 +665,7 @@ mod tests {
 
         let loaded = load_presets(&dir);
         assert_eq!(loaded.len(), edited.len());
-        assert_eq!(loaded.last().unwrap().name, "Meu efeito");
+        assert_eq!(loaded.last().unwrap().name, "My effect");
         assert_eq!(loaded.last().unwrap().reverb_mix, 0.5);
 
         // Corrupted file falls back to built-ins instead of crashing.

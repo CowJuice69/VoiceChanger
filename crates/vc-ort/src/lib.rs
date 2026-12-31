@@ -24,7 +24,7 @@ fn environment() -> Result<&'static Environment, OrtError> {
         ort::init()
             .with_name("VoiceChanger")
             .build()
-            .map_err(|err| format!("falha ao inicializar o ONNX Runtime: {err}"))
+            .map_err(|err| format!("failed to initialize the ONNX Runtime: {err}"))
     });
     slot.as_ref()
         .map_err(|message| OrtError::new(message.clone()))
@@ -75,7 +75,7 @@ impl OrtModel {
     /// the fixed frame interface with a silent probe frame.
     pub fn load_file(path: &Path, backend: Backend, frame_len: usize) -> Result<Self, OrtError> {
         let bytes = std::fs::read(path).map_err(|err| {
-            OrtError::new(format!("não foi possível ler {}: {err}", path.display()))
+            OrtError::new(format!("could not read {}: {err}", path.display()))
         })?;
         Self::load_bytes(&bytes, backend, frame_len)
     }
@@ -89,7 +89,7 @@ impl OrtModel {
                 Ok(model) => Ok(model),
                 Err(directml_err) => Self::load_with(model, false, frame_len).map_err(|cpu_err| {
                     OrtError::new(format!(
-                        "DirectML falhou ({directml_err}); fallback para ONNX Runtime CPU também falhou ({cpu_err})"
+                        "DirectML failed ({directml_err}); fallback to ONNX Runtime CPU also failed ({cpu_err})"
                     ))
                 }),
             },
@@ -98,19 +98,19 @@ impl OrtModel {
 
     fn load_with(model: &[u8], directml: bool, frame_len: usize) -> Result<Self, OrtError> {
         if frame_len == 0 {
-            return Err(OrtError::new("frame_len não pode ser zero"));
+            return Err(OrtError::new("frame_len cannot be zero"));
         }
         let environment = environment()?;
         let mut builder = Session::builder(environment)
-            .map_err(|err| ort_error("falha ao criar a sessão do ONNX Runtime", err))?;
+            .map_err(|err| ort_error("failed to create the ONNX Runtime session", err))?;
         if directml {
             builder = builder
                 .with_execution_providers([DirectML::default().build()])
-                .map_err(|err| ort_error("DirectML indisponível", err))?;
+                .map_err(|err| ort_error("DirectML unavailable", err))?;
         }
         let session = builder
             .commit_from_memory(model)
-            .map_err(|err| ort_error("falha ao carregar o modelo ONNX", err))?;
+            .map_err(|err| ort_error("failed to load the ONNX model", err))?;
 
         let mut loaded = Self {
             session,
@@ -142,22 +142,22 @@ impl OrtModel {
         let n = self.frame_len;
         if frame.len() != n {
             return Err(OrtError::new(format!(
-                "quadro com {} amostras; esperado {n}",
+                "frame has {} samples; expected {n}",
                 frame.len()
             )));
         }
         let input = Tensor::from_array(([1_usize, n], frame.to_vec().into_boxed_slice()))
-            .map_err(|err| ort_error("falha ao montar o tensor de entrada", err))?;
+            .map_err(|err| ort_error("failed to build the input tensor", err))?;
         let outputs = self
             .session
             .run(ort::inputs![input])
-            .map_err(|err| ort_error("erro de inferência no ONNX Runtime", err))?;
+            .map_err(|err| ort_error("inference error in ONNX Runtime", err))?;
         let (_shape, data) = outputs[0]
             .try_extract_tensor::<f32>()
-            .map_err(|err| ort_error("falha ao ler a saída do modelo", err))?;
+            .map_err(|err| ort_error("failed to read the model output", err))?;
         if data.len() != n {
             return Err(OrtError::new(format!(
-                "o modelo retornou {} amostras; esperado {n} (quadro fixo [1, {n}])",
+                "the model returned {} samples; expected {n} (fixed frame [1, {n}])",
                 data.len()
             )));
         }
@@ -217,7 +217,7 @@ impl OrtSession {
                 Ok(session) => Ok(session),
                 Err(directml_err) => Self::load_with(path, false).map_err(|cpu_err| {
                     OrtError::new(format!(
-                        "DirectML falhou ({directml_err}); fallback para ONNX Runtime CPU também falhou ({cpu_err})"
+                        "DirectML failed ({directml_err}); fallback to ONNX Runtime CPU also failed ({cpu_err})"
                     ))
                 }),
             },
@@ -227,15 +227,15 @@ impl OrtSession {
     fn load_with(path: &Path, directml: bool) -> Result<Self, OrtError> {
         let environment = environment()?;
         let mut builder = Session::builder(environment)
-            .map_err(|err| ort_error("falha ao criar a sessão do ONNX Runtime", err))?;
+            .map_err(|err| ort_error("failed to create the ONNX Runtime session", err))?;
         if directml {
             builder = builder
                 .with_execution_providers([DirectML::default().build()])
-                .map_err(|err| ort_error("DirectML indisponível", err))?;
+                .map_err(|err| ort_error("DirectML unavailable", err))?;
         }
         let session = builder.commit_from_file(path).map_err(|err| {
             ort_error(
-                &format!("falha ao carregar o modelo ONNX {}", path.display()),
+                &format!("failed to load the ONNX model {}", path.display()),
                 err,
             )
         })?;
@@ -260,12 +260,12 @@ impl OrtSession {
             let value: SessionInputValue = match input {
                 OrtInput::F32 { shape, data } => {
                     let tensor = Tensor::from_array((shape.clone(), data.clone()))
-                        .map_err(|err| ort_error("falha ao montar tensor f32", err))?;
+                        .map_err(|err| ort_error("failed to build f32 tensor", err))?;
                     tensor.into()
                 }
                 OrtInput::I64 { shape, data } => {
                     let tensor = Tensor::from_array((shape.clone(), data.clone()))
-                        .map_err(|err| ort_error("falha ao montar tensor i64", err))?;
+                        .map_err(|err| ort_error("failed to build i64 tensor", err))?;
                     tensor.into()
                 }
             };
@@ -274,12 +274,12 @@ impl OrtSession {
         let outputs = self
             .session
             .run(feed)
-            .map_err(|err| ort_error("erro de inferência no ONNX Runtime", err))?;
+            .map_err(|err| ort_error("inference error in ONNX Runtime", err))?;
         let mut result = Vec::with_capacity(outputs.len());
         for (_, output) in outputs.iter() {
             let (shape, data) = output
                 .try_extract_tensor::<f32>()
-                .map_err(|err| ort_error("saída do modelo não é um tensor f32", err))?;
+                .map_err(|err| ort_error("model output is not an f32 tensor", err))?;
             result.push(OrtOutput {
                 shape: shape.iter().map(|&d| d.max(0) as usize).collect(),
                 data: data.to_vec(),

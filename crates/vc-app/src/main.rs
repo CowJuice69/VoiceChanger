@@ -1,6 +1,6 @@
-//! VoiceChanger — Fase 3: DSP completo, presets persistentes, hotkeys globais,
-//! VB-Cable para microfone virtual em calls e jogos e motor neural opcional
-//! (ONNX em streaming) com fallback automático para o DSP.
+//! VoiceChanger — Phase 3: full DSP, persistent presets, global hotkeys,
+//! VB-Cable for a virtual microphone in calls and games, and an optional
+//! neural engine (streaming ONNX) with automatic fallback to the DSP.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -389,7 +389,7 @@ fn format_diagnostics(input: &DiagnosticsInput) -> String {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum OutputGoal {
     /// Speakers/headphones (monitor): Windows default output or any real
-    /// speaker/headphone picked automatically or in "Avançado".
+    /// speaker/headphone picked automatically or in "Advanced".
     Speakers,
     /// VB-Cable virtual microphone (render to the cable input end).
     VirtualMic,
@@ -1324,7 +1324,7 @@ impl VoiceChangerApp {
             );
             return;
         }
-        // Safety: if the user chose "Ouvir no meu fone" but the Windows default
+        // Safety: if the user chose "Listen on my headphones or speakers" but the Windows default
         // output is the VB-Cable input (common right after installing VB-Cable),
         // route explicitly to a real speaker/headphone device instead of silence.
         if self.output_goal() == OutputGoal::Speakers {
@@ -4047,7 +4047,7 @@ impl VoiceChangerApp {
         self.restart_engine_if_running();
     }
 
-    fn speaker_target(&self) -> String {
+    fn speaker_target(&self, l: Lang) -> String {
         if let Some(name) = &self.output_selected
             && !vc_cable::is_vb_cable_playback(name)
         {
@@ -4061,7 +4061,14 @@ impl VoiceChangerApp {
                 .find(|name| !vc_cable::is_vb_cable_playback(name))
                 .cloned()
                 .or_else(|| other.map(str::to_string))
-                .unwrap_or_else(|| "dispositivo de som padrão do Windows".to_string()),
+                .unwrap_or_else(|| {
+                    lt!(
+                        l,
+                        "Windows default sound device",
+                        "dispositivo de som padrão do Windows"
+                    )
+                    .to_string()
+                }),
         }
     }
 
@@ -4201,7 +4208,7 @@ impl VoiceChangerApp {
         let card_h = if card_w < 340.0 { 172.0 } else { 142.0 };
         let card_size = egui::vec2(card_w, card_h);
 
-        let speaker_target = self.speaker_target();
+        let speaker_target = self.speaker_target(l);
         let text_plain = ui_kit::fmt(ui_kit::regular(12.0), ui_kit::TEXT_2);
         let text_strong = ui_kit::fmt(ui_kit::semibold(12.0), ui_kit::TEXT_SOFT);
         let mut left_desc = ui_kit::desc_job(card_w - 32.0);

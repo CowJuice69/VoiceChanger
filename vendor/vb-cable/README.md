@@ -1,40 +1,40 @@
-# VB-CABLE (pacote oficial embutido no VoiceChanger)
+# VB-CABLE (official package bundled in VoiceChanger)
 
-Este diretório contém o pacote oficial do VB-CABLE, **sem nenhuma modificação**:
+This directory contains the official VB-CABLE package, **without any modification**:
 
-- Arquivo: `VBCABLE_Driver_Pack46.zip`
-- Origem: https://vb-audio.com/Cable/ (download direto em `https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack46.zip`)
-- Versão: Pack46 (novembro/2026)
+- File: `VBCABLE_Driver_Pack46.zip`
+- Source: https://vb-audio.com/Cable/ (direct download at `https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack46.zip`)
+- Version: Pack46 (November 2026)
 - SHA-256: `bc44e8974191a5a2427d6c979e2dab08dbb09925f3f435dfa2f0ba3e45b6eb90`
-- Autor: VB-Audio Software (Vincent Burel) — https://www.vb-cable.com
+- Author: VB-Audio Software (Vincent Burel) — https://www.vb-cable.com
 
-## Licença e atribuição
+## License and attribution
 
-O VB-CABLE é **donationware** da VB-Audio. Todos os arquivos continuam propriedade
-do autor, conforme o EULA em `readme.txt` dentro do próprio zip e a página
-https://vb-audio.com/Services/licensing.htm (seção "VB-CABLE Distribution with another product").
+VB-CABLE is **donationware** from VB-Audio. All files remain the property of
+the author, according to the EULA in `readme.txt` inside the zip and the page
+https://vb-audio.com/Services/licensing.htm (section "VB-CABLE Distribution with another product").
 
-Resumo do que fazemos aqui para respeitar a licença:
+Summary of what we do here to respect the license:
 
-1. O pacote é distribuído **AS IS**, embutido byte a byte em `crates/vc-cable` (o
-   binário é montado com `include_bytes!` a partir deste arquivo). Nada é
-   repackageado nem modificado.
-2. Atribuição visível no app e nos docs: origem **www.vb-cable.com** e aviso de que
-   é **donationware**; link para doar/comprar licença:
+1. The package is distributed **AS IS**, embedded byte for byte in `crates/vc-cable` (the
+   binary is assembled with `include_bytes!` from this file). Nothing is
+   repackaged or modified.
+2. Visible attribution in the app and docs: origin **www.vb-cable.com** and a notice that it
+   is **donationware**; link to donate/buy a license:
    https://shop.vb-audio.com/en/win-apps/11-vb-cable.html
-3. A instalação é **sempre iniciada pelo usuário** no app: extraímos o pacote
-   oficial para uma pasta temporária e executamos o setup **oficial**
-   (`VBCABLE_Setup_x64.exe` / `VBCABLE_Setup.exe`) com a janela dele, elevado via
-   UAC. Não fazemos instalação silenciosa nem alteramos o instalador (o
-   `readme.txt` do pacote condiciona integração em outro procedimento de
-   instalação a acordo com o autor; a página de licenciamento fala em
-   instalação silenciosa permitida no modelo donationware — seguimos o caminho
-   mais conservador dos dois).
-4. Em ambiente profissional (empresas/instituições com usuários que não
-   contribuem), o distribuidor deve comprar licenças em volume com a VB-Audio.
-5. Os pacotes adicionais VB-CABLE A+B e C+D **não** podem ser distribuídos ou
-   embutidos.
-6. Se quiser instalação 100% silenciosa no futuro, o caminho é contatar a
-   VB-Audio pelo programa de embaixadores/afiliados ou obter o acordo do autor.
+3. Installation is **always started by the user** in the app: we extract the
+   official package to a temporary folder and run the **official** setup
+   (`VBCABLE_Setup_x64.exe` / `VBCABLE_Setup.exe`) with its own window, elevated via
+   UAC. We do not install silently or modify the installer (the package's
+   `readme.txt` makes integration into another installation procedure conditional on
+   an agreement with the author; the licensing page mentions
+   silent installation permitted under the donationware model — we take the
+   more conservative path of the two).
+4. In a professional environment (companies/institutions with users who do not
+   contribute), the distributor must buy volume licenses from VB-Audio.
+5. The additional VB-CABLE A+B and C+D packages **may not** be distributed or
+   embedded.
+6. If you want 100% silent installation in the future, the path is to contact
+   VB-Audio through its ambassador/affiliate program or obtain the author's agreement.
 
-Após instalar, o Windows normalmente pede **reinício** para finalizar o driver.
+After installing, Windows usually asks for a **restart** to finish the driver.
