@@ -4876,7 +4876,7 @@ dependencies = [
 
 [[package]]
 name = "vc-app"
-version = "0.8.0-beta.7"
+version = "0.8.0-beta.8"
 dependencies = [
  "eframe",
  "global-hotkey",
@@ -4900,7 +4900,7 @@ dependencies = [
 
 [[package]]
 name = "vc-audio"
-version = "0.8.0-beta.7"
+version = "0.8.0-beta.8"
 dependencies = [
  "cpal",
  "ringbuf",
@@ -4911,7 +4911,7 @@ dependencies = [
 
 [[package]]
 name = "vc-cable"
-version = "0.8.0-beta.7"
+version = "0.8.0-beta.8"
 dependencies = [
  "sha2",
  "windows-sys 0.60.2",
@@ -4920,7 +4920,7 @@ dependencies = [
 
 [[package]]
 name = "vc-dsp"
-version = "0.8.0-beta.7"
+version = "0.8.0-beta.8"
 dependencies = [
  "nnnoiseless",
  "rustfft",
@@ -4928,7 +4928,7 @@ dependencies = [
 
 [[package]]
 name = "vc-neural"
-version = "0.8.0-beta.7"
+version = "0.8.0-beta.8"
 dependencies = [
  "ndarray",
  "ringbuf",
@@ -4940,14 +4940,14 @@ dependencies = [
 
 [[package]]
 name = "vc-ort"
-version = "0.8.0-beta.7"
+version = "0.8.0-beta.8"
 dependencies = [
  "ort",
 ]
 
 [[package]]
 name = "vc-presets"
-version = "0.8.0-beta.7"
+version = "0.8.0-beta.8"
 dependencies = [
  "serde",
  "serde_json",
@@ -4956,7 +4956,7 @@ dependencies = [
 
 [[package]]
 name = "vc-rvc"
-version = "0.8.0-beta.7"
+version = "0.8.0-beta.8"
 dependencies = [
  "hound",
  "rustfft",
