@@ -1,6 +1,10 @@
 name: Release
 
+# Two ways to release: push a tag v<version> on a commit of main that already has
+# the version bumped, or run this workflow by hand to bump, commit and tag.
 on:
+  push:
+    tags: ['v*']
   workflow_dispatch:
     inputs:
       version:
@@ -22,7 +26,6 @@ concurrency:
 
 env:
   GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-  VERSION: ${{ inputs.version }}
   DRY_RUN: ${{ inputs.dry_run }}
 
 jobs:
@@ -31,9 +34,25 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: main
+          ref: ${{ github.event_name == 'push' && github.ref || 'main' }}
           fetch-depth: 0
           token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Resolve version
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          else
+            VERSION="$INPUT_VERSION"
+          fi
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::invalid version"
+            exit 1
+          fi
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -64,20 +83,26 @@ jobs:
       - name: Validate version and release notes
         shell: bash
         run: |
-          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
-            echo "::error::invalid version '$VERSION'"
-            exit 1
-          fi
           if [ ! -f "docs/releases/v$VERSION.md" ]; then
             echo "::error::missing docs/releases/v$VERSION.md (release notes must be committed first)"
             exit 1
           fi
-          if git rev-parse -q --verify "refs/tags/v$VERSION" >/dev/null; then
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            if ! grep -qx "version = \"$VERSION\"" Cargo.toml; then
+              echo "::error::Cargo.toml is not at version $VERSION"
+              exit 1
+            fi
+            if ! git merge-base --is-ancestor HEAD origin/main; then
+              echo "::error::the tagged commit is not on main"
+              exit 1
+            fi
+          elif git rev-parse -q --verify "refs/tags/v$VERSION" >/dev/null; then
             echo "::error::tag v$VERSION already exists"
             exit 1
           fi
 
       - name: Bump version everywhere
+        if: github.event_name != 'push'
         shell: bash
         run: python scripts/bump_version.py "$VERSION"
 
@@ -187,13 +212,15 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A
-          git commit -m "Release v$VERSION"
-          git tag -a "v$VERSION" -m "VoiceChanger v$VERSION"
-          git push origin "HEAD:main"
-          git push origin "refs/tags/v$VERSION"
+          if [ "$GITHUB_EVENT_NAME" != "push" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -A
+            git commit -m "Release v$VERSION"
+            git tag -a "v$VERSION" -m "VoiceChanger v$VERSION"
+            git push origin "HEAD:main"
+            git push origin "refs/tags/v$VERSION"
+          fi
           gh release create "v$VERSION" \
             "dist/VoiceChanger-$VERSION-windows-x64.exe" \
             "dist/VoiceChanger-Setup-$VERSION.exe" \
