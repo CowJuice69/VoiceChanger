@@ -61,7 +61,10 @@ fn main() {
 fn read_wav(bytes: &[u8]) -> (u32, Vec<f32>) {
     let u16_at = |i: usize| u16::from_le_bytes([bytes[i], bytes[i + 1]]);
     let u32_at = |i: usize| u32::from_le_bytes(bytes[i..i + 4].try_into().unwrap());
-    assert!(&bytes[..4] == b"RIFF" && &bytes[8..12] == b"WAVE", "not a WAV");
+    assert!(
+        &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WAVE",
+        "not a WAV"
+    );
     let (mut pos, mut channels, mut rate) = (12, 1_usize, 48_000);
     while pos + 8 <= bytes.len() {
         let size = u32_at(pos + 4) as usize;
@@ -78,8 +81,10 @@ fn read_wav(bytes: &[u8]) -> (u32, Vec<f32>) {
                     .chunks_exact(2 * channels)
                     .map(|frame| {
                         frame
-                            .chunks_exact(2)
-                            .map(|b| f32::from(i16::from_le_bytes([b[0], b[1]])) / 32_768.0)
+                            .as_chunks::<2>()
+                            .0
+                            .iter()
+                            .map(|b| f32::from(i16::from_le_bytes(*b)) / 32_768.0)
                             .sum::<f32>()
                             / channels as f32
                     })

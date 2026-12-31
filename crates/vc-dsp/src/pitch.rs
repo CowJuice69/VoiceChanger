@@ -1,26 +1,29 @@
-//! Pitch-tracked time-domain pitch shifting (TD-PSOLA) and a light streaming
+//! Formant-aware time-domain pitch shifting (TD-PSOLA) and a light streaming
 //! f0 tracker.
 //!
-//! The old shifter was a fixed 20 ms two-tap delay line (varispeed with a
-//! cosine crossfade): it smeared transients and produced roughness/doubling
-//! at large shifts. This module replaces it for voiced speech with PSOLA:
-//!
-//! - [`F0Tracker`] estimates the pitch period every 10 ms from a 40 ms
-//!   autocorrelation window on a ~12 kHz decimated copy of the input ring
-//!   (runs continuously, no allocation per sample).
-//! - [`PitchShifter`] keeps a short input history and emits Hann-windowed,
-//!   pitch-synchronous grains copied verbatim from the input around detected
-//!   pitch peaks. Grains are placed every `T_s = T_a / ratio` output samples,
-//!   so the output period becomes `T_s` while the spectrum/formants inside
-//!   each grain are untouched (formants stay independent). The window sum is
-//!   normalised per sample so the amplitude stays flat for any ratio.
-//! - Unvoiced frames bypass the grain mixer and pass the delayed dry signal
-//!   (unvoiced sounds have no pitch to shift); a short smoothed mix crossfades
-//!   between the two paths.
+//! - [`F0Tracker`] estimates the pitch period every 10 ms with YIN's
+//!   cumulative-mean-normalized difference on a 40 ms window of a ~12 kHz
+//!   decimated copy of the input (threshold 0.32, continuity window and a
+//!   pending re-latch; runs continuously, no allocation per sample).
+//! - [`PitchShifter`] keeps a short input history plus a 2.5 ms causal boxcar
+//!   low-band copy used for voicing and pitch marks. Voiced grains are Hann
+//!   windows of half-width `period / formant_ratio` (clamped below the fixed
+//!   latency); each is placed every `period / pitch_ratio` output samples and
+//!   replayed from its analysis mark at `formant_ratio` speed. Placement sets
+//!   the output pitch, playback speed moves the whole spectral envelope
+//!   (formants), and a `sqrt(pitch_ratio / formant_ratio)` gain plus per-sample
+//!   window-sum normalization keeps the loudness. The first mark in a voiced
+//!   run is the low-band peak in the period before the target; following
+//!   marks follow the previous mark by waveform similarity inside the next
+//!   period. When the tracker briefly has no estimate, the last pitch is held
+//!   for up to 300 ms while the sound is dominated by the low band (so onsets,
+//!   creak and phrase ends stay voiced; fricatives are released at once).
+//!   Unvoiced frames still use short Hann grains (6 ms half-width, 5 ms
+//!   jittered hop) at the formant speed. Both paths share one fixed latency.
 //! - Algorithmic latency while active is a fixed [`PITCH_SHIFTER_LATENCY_MS`]
-//!   (15 ms at 48 kHz), a little more than the old 10 ms average, so the total
-//!   effects latency stays near the previous figure.
-//! - `ratio == 1` remains an exact zero-latency passthrough.
+//!   (20 ms at 48 kHz) for pitch and formants together.
+//! - `pitch_ratio == 1` and `formant_ratio == 1` is an exact zero-latency
+//!   passthrough (the tracker keeps running for target-f0 control).
 
 use std::f32::consts::PI;
 
@@ -903,7 +906,12 @@ impl PitchShifter {
                     self.rng ^= self.rng << 5;
                     let jitter = 0.8 + 0.4 * (self.rng as f32 / u32::MAX as f32);
                     let ms = self.sample_rate / 1000.0;
-                    (UNVOICED_HALF_MS * ms, UNVOICED_HOP_MS * ms * jitter, 1.0, 0.0)
+                    (
+                        UNVOICED_HALF_MS * ms,
+                        UNVOICED_HOP_MS * ms * jitter,
+                        1.0,
+                        0.0,
+                    )
                 }
             };
             let mut center = self.next_center;
@@ -1314,7 +1322,6 @@ mod tests {
         let mut flips = 0usize;
         let mut prev = false;
         let block = 480usize;
-        let mut energy = 0.0f32;
         let mut active_flags = Vec::new();
         for chunk in x.chunks(block) {
             let mut sum = 0.0f32;
@@ -1322,7 +1329,7 @@ mod tests {
                 sum += s * s;
                 let _ = shifter.process(s, 2.2);
             }
-            energy = sum / chunk.len() as f32;
+            let energy = sum / chunk.len() as f32;
             let active = energy > 0.002;
             let v = shifter.is_voiced();
             if active {
@@ -1390,7 +1397,7 @@ mod tests {
         let mut gap_voiced = 0usize;
         for (i, &s) in x.iter().enumerate() {
             out.push(shifter.process(s, 2.0));
-            if i >= 24_000 + 4_800 && i < 24_000 + 9_600 && shifter.is_voiced() {
+            if (24_000 + 4_800..24_000 + 9_600).contains(&i) && shifter.is_voiced() {
                 gap_voiced += 1;
             }
         }
@@ -1421,7 +1428,7 @@ mod tests {
         let mut voiced_in_dip = 0usize;
         for (i, &s) in x.iter().enumerate() {
             let _ = shifter.process(s, 2.0);
-            if i >= 24_100 && i < 24_900 && shifter.is_voiced() {
+            if (24_100..24_900).contains(&i) && shifter.is_voiced() {
                 voiced_in_dip += 1;
             }
         }
@@ -1440,6 +1447,43 @@ mod tests {
         let mut b = PitchShifter::new(SR, 20.0);
         for x in sine(200.0, 4_000) {
             assert_eq!(a.process(x, 1.5), b.process(x, 1.5));
+        }
+    }
+
+    #[test]
+    fn grains_never_read_past_the_newest_sample() {
+        // At the extreme ratios and formant ratios the cubic interpolation of
+        // every active grain must stay within the samples written so far.
+        for rate in [44_100.0f32, 48_000.0, 96_000.0] {
+            for f0 in [70.0f32, 175.0, 500.0] {
+                for ratio in [4.0f32, 0.58] {
+                    for warp in [0.5f32, 1.0, 2.0] {
+                        let mut shifter = PitchShifter::new(rate, 20.0);
+                        let samples = (rate * 0.3) as usize;
+                        for n in 0..samples {
+                            let t = n as f32 / rate;
+                            let mut x = 0.0f32;
+                            for h in 1..=12 {
+                                x += (0.8 / h as f32) * (2.0 * PI * f0 * h as f32 * t).sin();
+                            }
+                            let _ = shifter.process_shaped(x * 0.2, ratio, warp);
+                            for grain in &shifter.grains {
+                                if !grain.active {
+                                    continue;
+                                }
+                                let max_read = grain.analysis + f64::from(grain.half) * grain.warp;
+                                let last_sample = grain.center + f64::from(grain.half);
+                                // +2 for the cubic Hermite lookahead.
+                                assert!(
+                                    max_read + 2.0 <= last_sample + 1e-6,
+                                    "rate {rate} f0 {f0} ratio {ratio} warp {warp} at {n}: \
+                                     reads {max_read:.2} but the window ends at {last_sample:.2}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

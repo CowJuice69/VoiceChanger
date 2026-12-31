@@ -21,7 +21,7 @@
 
 **VoiceChanger** turns your microphone into another voice, in real time, on your own computer. Choose how you want to sound, choose where the sound goes, click one button. No sign-up, no subscription, nothing sent to the internet.
 
-- 🎭 **Voice effects** — Robot, Monster, Chipmunk, Cave, Radio, Megaphone, Baby, Woman… instant and with no noticeable delay. Run on any PC. Woman and Baby adapt the pitch to your own speaking voice towards a gentler target f0 (200 Hz and 300 Hz) with a pitch-tracked TD-PSOLA shifter that keeps formants independent; they approximate an adult's higher voice, not a real child's or woman's voice. The other effects keep their character with corrected loudness/clipping; Radio, Robot and Megaphone no longer boost the level or cut speech.
+- 🎭 **Voice effects** — Robot, Monster, Chipmunk, Cave, Radio, Megaphone, Baby, Woman. A fixed **20 ms** latency while pitch/formants are active (instant with Natural). Run on any PC. Woman and Baby adapt the pitch to your own speaking voice towards a gentle target f0 (200 Hz and 310 Hz) with a formant-aware TD-PSOLA shifter: grains are placed at the pitch ratio and replayed at the formant ratio, so pitch and formants move independently (formants inside the grains, one shared 20 ms latency; a custom preset's Formant slider now moves the spectral envelope close to the requested ratio). They approximate an adult's higher voice, not a real child's or woman's voice. The other effects keep their character with corrected loudness/clipping; Radio, Robot and Megaphone no longer boost the level or cut speech.
 - 🤖 **AI voice (RVC)** — a real neural voice model makes you sound like someone else. About **0.6 s** of delay in the default mode, **~0.3 s** in "Minimum latency" mode (now also with context + SOLA; the cushion drops to 30 ms once stable); faster with a graphics card, works on CPU too.
 - 🎧 **Goes anywhere** — hear yourself on your headphones, or send the voice to a **virtual microphone** that Discord, OBS and games use as a normal mic.
 - 🎛️ **Made for calls and games** — the app lives in the **system tray** (closing the window keeps the voice running), **global hotkeys** switch it on/off and mute it, **Record WAV** saves the processed voice and **Test microphone** checks your mic level. Only one copy runs at a time: launching it again brings the existing window forward instead of opening a second microphone/output engine.
@@ -116,7 +116,7 @@ Built with **Rust** (egui/eframe UI, cpal audio, ONNX Runtime + DirectML for AI)
 
 ```powershell
 cargo run -p vc-app --release          # run the app
-cargo test -p vc-dsp -p vc-presets -p vc-audio -p vc-cable -p vc-neural -p vc-rvc -p vc-app   # 197 tests + 3 ignored network tests
+cargo test -p vc-dsp -p vc-presets -p vc-audio -p vc-cable -p vc-neural -p vc-rvc -p vc-app   # 210 tests (3 ignored network tests; 5 vc-dsp regression tests currently fail on known DSP defects - see docs/TECHNICAL.md)
 cargo about generate --offline about.hbs -o THIRD_PARTY_LICENSES.md   # refresh crate license texts
 ```
 

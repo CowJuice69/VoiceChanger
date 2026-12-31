@@ -3,9 +3,9 @@
 //! This crate is pure DSP: it has no OS or audio-backend dependencies, so it
 //! can be unit-tested offline with synthetic signals.
 //!
-//! Chain: noise gate -> independent formant warper -> pitch-tracked TD-PSOLA
-//! pitch shifter (with a light streaming YIN f0 tracker and optional
-//! target-f0 adaptation) -> 3-band EQ -> drive/robot -> reverb -> output gain.
+//! Chain: noise gate -> formant-aware TD-PSOLA (pitch and formants share one
+//! fixed latency, with a light streaming YIN f0 tracker and optional target-f0
+//! adaptation) -> 3-band EQ -> drive/robot -> reverb -> output gain.
 //!
 //! The chain can also be split at the gate: [`DspChain::process_gate`] runs
 //! before an active AI voice and [`DspChain::process_after_gate`] runs the
@@ -35,10 +35,10 @@ pub struct DspParams {
     /// Pitch shift in semitones (-12..=12).
     pub pitch_semitones: f32,
     /// Final formant position in semitones relative to the natural voice
-    /// (-12..=12). Independent from pitch: the TD-PSOLA pitch shifter keeps
-    /// formants in place and this warper moves them separately, so
-    /// `pitch = +4, formant = +2` sounds higher without sounding like a
-    /// chipmunk.
+    /// (-12..=12), independent from pitch. The formant-aware PSOLA shifter
+    /// places grains at the pitch ratio and replays each grain at the formant
+    /// ratio, so `pitch = +4, formant = +2` sounds higher without sounding
+    /// like a chipmunk and both share one fixed latency.
     pub formant_semitones: f32,
     /// Noise gate threshold in dBFS (-80..=0).
     pub gate_threshold_db: f32,
@@ -334,7 +334,7 @@ impl NoiseGate {
 }
 
 /// Full processing chain:
-/// noise gate -> formant warper -> pitch shifter -> 3-band EQ -> drive/robot
+/// noise gate -> formant-aware pitch shifter -> 3-band EQ -> drive/robot
 /// -> reverb -> output gain.
 pub struct DspChain {
     sample_rate: f32,
@@ -401,7 +401,7 @@ impl DspChain {
         }
     }
 
-    /// Second half of the chain: formant warper -> pitch shifter -> 3-band EQ
+    /// Second half of the chain: formant-aware pitch shifter -> 3-band EQ
     /// -> drive/robot -> reverb -> output gain. Used after the AI voice on the
     /// fallback path (when the neural stage stops converting) so the fallback
     /// keeps the full effects voice instead of leaking a raw/gated microphone.
@@ -446,7 +446,7 @@ impl DspChain {
         }
     }
 
-    /// Drops the state of every effect after the gate (formant, pitch, EQ,
+    /// Drops the state of every effect after the gate (pitch/formants, EQ,
     /// drive/robot, reverb) while keeping the gate envelope untouched.
     pub fn reset_effects(&mut self) {
         self.pitch.reset();
@@ -857,9 +857,7 @@ mod tests {
                 formant_semitones: formant,
                 ..Default::default()
             };
-            assert!(
-                (estimate_dsp_latency_ms(SR, &params) - PITCH_SHIFTER_LATENCY_MS).abs() < 0.01
-            );
+            assert!((estimate_dsp_latency_ms(SR, &params) - PITCH_SHIFTER_LATENCY_MS).abs() < 0.01);
         }
     }
 

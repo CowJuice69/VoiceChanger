@@ -4923,7 +4923,6 @@ name = "vc-dsp"
 version = "0.8.0-beta.10"
 dependencies = [
  "nnnoiseless",
- "rustfft",
 ]
 
 [[package]]
