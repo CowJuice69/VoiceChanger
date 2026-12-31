@@ -9,9 +9,10 @@
 //! Usage:
 //!   cargo run -q -p vc-rvc --example sim_stream --release -- ^
 //!       <pack_dir> <shared_dir> <input.wav> <chunk_ms> <seconds> ^
-//!       [at_seconds:delay_ms:frames ...]
+//!       [game] [at_seconds:delay_ms:frames ...]
 //!
-//! Example: `... 100 65 20:60:1 35:60:2`
+//! `game` expands to one +60 ms conversion every 12 s (the "game" scenario);
+//! example: `... 100 180 game` or `... 100 65 20:80:1 35:60:2`.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -97,6 +98,20 @@ fn main() {
     let seconds: f32 = args[4].parse().expect("seconds");
     let mut delays: Vec<DelaySpec> = Vec::new();
     for spec in &args[5..] {
+        if spec == "game" {
+            // Game scenario: one block every 12 s takes +60 ms longer.
+            let mut at_s = 12u32;
+            while (at_s as f32) < seconds {
+                delays.push(DelaySpec {
+                    at_ms: at_s as u64 * 1000,
+                    delay_ms: 60,
+                    frames: 1,
+                    applied: 0,
+                });
+                at_s += 12;
+            }
+            continue;
+        }
         let parts: Vec<&str> = spec.split(':').collect();
         if parts.len() < 2 {
             continue;
@@ -206,6 +221,9 @@ fn main() {
     let mut min_cushion = f32::INFINITY;
     let mut max_cushion = 0.0_f32;
     let mut cushion_changes = 0usize;
+    let mut prev_underrun = 0u64;
+    let mut underrun_events = 0usize;
+    let mut in_underrun = false;
     let start = Instant::now();
     for tick in 0..total_blocks {
         let target = start + Duration::from_millis(tick as u64 * 10);
@@ -218,6 +236,19 @@ fn main() {
             })
             .collect();
         stream.process_block(&mut block);
+
+        // Count separate underrun events (consecutive callbacks with missing
+        // samples belong to the same event).
+        let total_underrun = stream.stats().underrun_samples();
+        if total_underrun > prev_underrun {
+            if !in_underrun {
+                underrun_events += 1;
+                in_underrun = true;
+            }
+        } else {
+            in_underrun = false;
+        }
+        prev_underrun = total_underrun;
 
         let t = tick / 100;
         if tick % 50 == 0 {
@@ -254,14 +285,17 @@ fn main() {
             }
         }
     }
+    let missing_ms = stream.stats().underrun_samples() as f32 * 1000.0 / rate as f32;
     println!(
-        "summary: {:.0} s simulated | cushion {:.1}..{:.1} ms ({} changes) | latency {:.1} ms | underruns {} samples | fallback {} | frames {} | avg inference {:.1} ms",
+        "summary: {:.0} s simulated | cushion {:.1}..{:.1} ms ({} changes) | latency {:.1} ms | underruns: {} events, {} samples ({:.1} ms) | fallback {} | frames {} | avg inference {:.1} ms",
         seconds,
         min_cushion,
         max_cushion,
         cushion_changes,
         stream.latency_ms(),
+        underrun_events,
         stream.stats().underrun_samples(),
+        missing_ms,
         stream.stats().is_fallback(),
         stream.stats().frames_processed(),
         stream.stats().avg_inference_ms().unwrap_or(0.0)

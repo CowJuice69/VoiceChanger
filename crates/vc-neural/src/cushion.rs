@@ -2,13 +2,17 @@
 //!
 //! The cushion is extra converted audio kept in the output ring between the
 //! worker and the audio callback. It absorbs inference-time jitter: the worker
-//! starts a frame when a full block of input has arrived, and if a frame takes
-//! longer than usual the ring drains by the lateness. Starting at 80 ms (the
-//! previous fixed cushion) and staying stable, the controller lowers the
-//! cushion in 5 ms steps down to a 30 ms floor when the measured inference
-//! p95 + jitter leaves comfortable spare time in the block. On an underrun or
-//! a clear rise of the inference p95 it raises the cushion quickly (+20 ms)
-//! and waits longer (exponential backoff) before trying to lower it again.
+//! starts a frame when a full block of input has arrived, and a slower frame
+//! shifts the ring fill. Starting at 80 ms (the previous fixed cushion) and
+//! staying stable, the controller lowers the cushion in 5 ms steps down to a
+//! 30 ms floor (or a learned floor after underruns) when the measured
+//! inference p95 + jitter leaves comfortable spare time in the block.
+//!
+//! On an underrun the target jumps to at least 80 ms (`max(80, current+20)`)
+//! and a learned floor (`max(50, cushion+15)` ms, kept for 5 minutes, then
+//! relaxed 5 ms per minute) prevents dropping back into the same spike.
+//! Underrun holds start at 15 s and double up to 120 s; raises caused only by
+//! the inference p95 keep the shorter 4 s hold (doubling up to 30 s).
 //!
 //! The type is pure and deterministic (time advances by `block_ms` per
 //! observation), so it is unit-tested without threads or audio devices.
@@ -44,6 +48,18 @@ pub const CUSHION_DOWN_INTERVAL_MS: u64 = 500;
 /// frames with real ones would make the median collapse and the jitter
 /// meaningless.
 pub const CUSHION_BYPASS_BELOW_MS: f32 = 1.0;
+/// Margin above the cushion in force during an underrun for the learned floor.
+pub const CUSHION_LEARNED_MARGIN_MS: u32 = 15;
+/// Lowest learned floor after any underrun (ms).
+pub const CUSHION_LEARNED_MIN_MS: u32 = 50;
+/// How long an underrun-learned floor is kept before it starts relaxing (ms).
+pub const CUSHION_LEARNED_HOLD_MS: u64 = 300_000;
+/// Relaxation step interval after the learned floor expires (ms).
+pub const CUSHION_RELAX_INTERVAL_MS: u64 = 60_000;
+/// First hold after an underrun before lowering again (ms).
+pub const CUSHION_UNDERRUN_HOLD_MS: u64 = 15_000;
+/// Cap of the exponential wait after repeated underrun episodes (ms).
+pub const CUSHION_UNDERRUN_MAX_HOLD_MS: u64 = 120_000;
 
 /// Why the controller changed (or kept) the cushion on an observation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,9 +95,22 @@ pub struct CushionController {
     len: usize,
     next: usize,
     now_ms: u64,
+    /// Earliest time the cushion may lower again (max of active holds).
     hold_until_ms: u64,
     next_down_ms: u64,
+    /// Last hold duration applied by a raise (reported for diagnostics/tests).
     backoff_ms: u64,
+    /// Hold state of inference-p95 raises (4 s doubling to 30 s).
+    inference_backoff_ms: u64,
+    inference_hold_until_ms: u64,
+    /// Hold state of underrun raises (15 s doubling to 120 s).
+    underrun_backoff_ms: u64,
+    underrun_hold_until_ms: u64,
+    /// Learned floor after underruns (ms): kept for 5 minutes, then relaxed
+    /// by one 5 ms step per minute down to [`CUSHION_FLOOR_MS`].
+    learned_floor_ms: u32,
+    learned_until_ms: u64,
+    relax_next_ms: u64,
     last_reason: CushionReason,
 }
 
@@ -102,6 +131,13 @@ impl CushionController {
             hold_until_ms: CUSHION_INITIAL_HOLD_MS,
             next_down_ms: 0,
             backoff_ms: 0,
+            inference_backoff_ms: 0,
+            inference_hold_until_ms: 0,
+            underrun_backoff_ms: 0,
+            underrun_hold_until_ms: 0,
+            learned_floor_ms: CUSHION_FLOOR_MS,
+            learned_until_ms: 0,
+            relax_next_ms: 0,
             last_reason: CushionReason::Hold,
         }
     }
@@ -132,6 +168,12 @@ impl CushionController {
         self.len
     }
 
+    /// Current learned floor after underruns (ms), never below
+    /// [`CUSHION_FLOOR_MS`]. Lowers stop here until it relaxes.
+    pub fn learned_floor_ms(&self) -> u32 {
+        self.learned_floor_ms.max(CUSHION_FLOOR_MS)
+    }
+
     /// Records one converted frame and returns the cushion to target.
     ///
     /// `underrun` is true when the audio callback reported missing output
@@ -140,6 +182,7 @@ impl CushionController {
     pub fn observe(&mut self, inference_ms: f32, underrun: bool, block_ms: f32) -> CushionUpdate {
         let step = block_ms.round().max(1.0) as u64;
         self.now_ms = self.now_ms.saturating_add(step);
+        self.relax_learned_floor();
         let previous = self.cushion_ms;
 
         // Sliding inference window. Bypassed (silent) frames are ignored so
@@ -162,9 +205,33 @@ impl CushionController {
         self.len = (self.len + 1).min(CUSHION_WINDOW);
 
         if underrun {
-            // Raise quickly and wait longer before trying to lower again.
-            self.cushion_ms = (self.cushion_ms + CUSHION_STEP_UP_MS).min(CUSHION_CEILING_MS);
-            self.bump_backoff();
+            // The cushion in force when the underrun happened defines the
+            // learned floor; the target jumps to at least the 80 ms starting
+            // cushion so the gap the dropout added is not thrown away.
+            let in_force = previous;
+            let learned = (in_force + CUSHION_LEARNED_MARGIN_MS)
+                .clamp(CUSHION_LEARNED_MIN_MS, CUSHION_CEILING_MS);
+            self.learned_floor_ms = self.learned_floor_ms.max(learned);
+            self.learned_until_ms = self.now_ms + CUSHION_LEARNED_HOLD_MS;
+            self.relax_next_ms = self.learned_until_ms + CUSHION_RELAX_INTERVAL_MS;
+
+            let target = (in_force + CUSHION_STEP_UP_MS)
+                .clamp(CUSHION_START_MS, CUSHION_CEILING_MS);
+            self.cushion_ms = target;
+
+            // Underrun episodes wait 15 s, doubling up to 120 s; consecutive
+            // raises in the same episode keep that wait and restart it.
+            if self.now_ms >= self.underrun_hold_until_ms {
+                self.underrun_backoff_ms = if self.underrun_backoff_ms == 0 {
+                    CUSHION_UNDERRUN_HOLD_MS
+                } else {
+                    (self.underrun_backoff_ms * 2).min(CUSHION_UNDERRUN_MAX_HOLD_MS)
+                };
+            }
+            self.underrun_hold_until_ms = self.now_ms + self.underrun_backoff_ms;
+            self.backoff_ms = self.underrun_backoff_ms;
+            self.extend_hold(self.underrun_hold_until_ms);
+
             let reason = if self.cushion_ms != previous {
                 CushionReason::RaisedUnderrun
             } else {
@@ -195,7 +262,17 @@ impl CushionController {
                 let needed = round_up_to_step(needed_raw, CUSHION_STEP_DOWN_MS);
                 if needed > self.cushion_ms {
                     self.cushion_ms = needed.min(CUSHION_CEILING_MS);
-                    self.bump_backoff();
+                    // Inference-only raises keep their shorter 4 s hold.
+                    if self.now_ms >= self.inference_hold_until_ms {
+                        self.inference_backoff_ms = if self.inference_backoff_ms == 0 {
+                            CUSHION_UP_HOLD_MS
+                        } else {
+                            (self.inference_backoff_ms * 2).min(CUSHION_MAX_HOLD_MS)
+                        };
+                    }
+                    self.inference_hold_until_ms = self.now_ms + self.inference_backoff_ms;
+                    self.backoff_ms = self.inference_backoff_ms;
+                    self.extend_hold(self.inference_hold_until_ms);
                     self.last_reason = CushionReason::RaisedInference;
                     return CushionUpdate {
                         cushion_ms: self.cushion_ms,
@@ -214,16 +291,18 @@ impl CushionController {
             }
         }
 
-        // Comfortable and outside the hold window: lower one small step.
+        // Comfortable and outside the hold window: lower one small step,
+        // never below the learned floor.
+        let lowest = self.learned_floor_ms();
         if self.len == CUSHION_WINDOW
-            && self.cushion_ms > CUSHION_FLOOR_MS
+            && self.cushion_ms > lowest
             && self.now_ms >= self.hold_until_ms
             && self.now_ms >= self.next_down_ms
         {
             self.cushion_ms = self
                 .cushion_ms
                 .saturating_sub(CUSHION_STEP_DOWN_MS)
-                .max(CUSHION_FLOOR_MS);
+                .max(lowest);
             self.next_down_ms = self.now_ms + CUSHION_DOWN_INTERVAL_MS;
             let changed = self.cushion_ms != previous;
             self.last_reason = if changed {
@@ -246,21 +325,27 @@ impl CushionController {
         }
     }
 
-    fn bump_backoff(&mut self) {
-        if self.now_ms >= self.hold_until_ms {
-            // A new episode: wait longer than after the previous one.
-            self.backoff_ms = if self.backoff_ms == 0 {
-                CUSHION_UP_HOLD_MS
-            } else {
-                (self.backoff_ms * 2).min(CUSHION_MAX_HOLD_MS)
-            };
+    fn extend_hold(&mut self, until_ms: u64) {
+        if until_ms > self.hold_until_ms {
+            self.hold_until_ms = until_ms;
         }
-        // Consecutive raises in the same episode (e.g. an underrun followed by
-        // the inference p95 rising) keep the same backoff and restart the wait
-        // from now instead of doubling it again.
-        self.hold_until_ms = self.now_ms + self.backoff_ms;
         if self.next_down_ms < self.hold_until_ms {
             self.next_down_ms = self.hold_until_ms;
+        }
+    }
+
+    /// After the 5-minute hold expires, drop the learned floor one 5 ms step
+    /// per minute down to the normal floor.
+    fn relax_learned_floor(&mut self) {
+        while self.learned_floor_ms > CUSHION_FLOOR_MS
+            && self.relax_next_ms > 0
+            && self.now_ms >= self.relax_next_ms
+        {
+            self.learned_floor_ms = self
+                .learned_floor_ms
+                .saturating_sub(CUSHION_STEP_DOWN_MS)
+                .max(CUSHION_FLOOR_MS);
+            self.relax_next_ms += CUSHION_RELAX_INTERVAL_MS;
         }
     }
 }
@@ -332,18 +417,21 @@ mod tests {
         run(&mut c, 200, 50.0, BLOCK_100);
         assert_eq!(c.cushion_ms(), CUSHION_FLOOR_MS);
 
-        // An underrun raises immediately by one up-step.
+        // An underrun at 30 ms targets max(80, 30 + 20) = 80 ms, learns a
+        // floor of max(50, 30 + 15) = 50 ms and holds 15 s.
         let up = c.observe(55.0, true, BLOCK_100);
         assert_eq!(up.reason, CushionReason::RaisedUnderrun);
         assert!(up.changed);
-        assert_eq!(up.cushion_ms, CUSHION_FLOOR_MS + CUSHION_STEP_UP_MS);
-        assert_eq!(c.backoff_ms(), CUSHION_UP_HOLD_MS);
+        assert_eq!(up.cushion_ms, 80);
+        assert_eq!(c.learned_floor_ms(), 50);
+        assert_eq!(c.backoff_ms(), CUSHION_UNDERRUN_HOLD_MS);
+        assert_eq!(c.backoff_ms(), 15_000);
 
-        // While comfortable, it still waits the full hold before lowering:
-        // 4 s at 100 ms frames = 40 frames (the first 40 observations hold).
+        // While comfortable, it waits the full 15 s before lowering: 150
+        // frames of 100 ms, so the first 149 observations hold.
         let held = run(
             &mut c,
-            CUSHION_UP_HOLD_MS as usize / 100 - 1,
+            CUSHION_UNDERRUN_HOLD_MS as usize / 100 - 1,
             50.0,
             BLOCK_100,
         );
@@ -353,12 +441,74 @@ mod tests {
         assert_eq!(lowered.reason, CushionReason::Lowered);
         assert_eq!(lowered.cushion_ms, up.cushion_ms - CUSHION_STEP_DOWN_MS);
 
-        // A second underrun doubles the wait (8 s).
+        // It stops at the learned floor (50 ms), never back to 30 ms.
+        run(&mut c, 100, 50.0, BLOCK_100);
+        assert_eq!(c.cushion_ms(), 50);
+        let settled = run(&mut c, 50, 50.0, BLOCK_100);
+        assert!(!settled.changed);
+        assert_eq!(settled.cushion_ms, 50);
+
+        // A second underrun (new episode, after the 15 s hold expired) at
+        // cushion 50 targets 80 again and raises the learned floor to
+        // 50 + 15 = 65 ms; the hold doubles to 30 s.
         let up2 = c.observe(55.0, true, BLOCK_100);
         assert_eq!(up2.reason, CushionReason::RaisedUnderrun);
-        assert_eq!(c.backoff_ms(), CUSHION_UP_HOLD_MS * 2);
-        let before_hold = run(&mut c, 79, 50.0, BLOCK_100);
-        assert_eq!(before_hold.cushion_ms, up2.cushion_ms);
+        assert_eq!(up2.cushion_ms, 80);
+        assert_eq!(c.learned_floor_ms(), 65);
+        assert_eq!(c.backoff_ms(), 30_000);
+        let before_hold = run(&mut c, 299, 50.0, BLOCK_100);
+        assert_eq!(before_hold.cushion_ms, 80);
+
+        // Lowering now stops at 65 ms (three 5 ms steps from 80).
+        run(&mut c, 50, 50.0, BLOCK_100);
+        assert_eq!(c.cushion_ms(), 65);
+        let settled2 = run(&mut c, 50, 50.0, BLOCK_100);
+        assert!(!settled2.changed);
+    }
+
+    #[test]
+    fn learned_floor_keeps_five_minutes_then_relaxes_five_ms_per_minute() {
+        let mut c = CushionController::new();
+        run(&mut c, 200, 50.0, BLOCK_100);
+        let up = c.observe(55.0, true, BLOCK_100);
+        assert_eq!(up.cushion_ms, 80);
+        assert_eq!(c.learned_floor_ms(), 50);
+        // 5 minutes of stream time (3000 frames of 100 ms): the floor is
+        // still 50 ms (the cushion settles at it after the 15 s hold).
+        run(&mut c, 3_000, 50.0, BLOCK_100);
+        assert_eq!(c.learned_floor_ms(), 50);
+        assert_eq!(c.cushion_ms(), 50);
+        // Next minute: relaxes to 45 ms, and the cushion follows.
+        run(&mut c, 600, 50.0, BLOCK_100);
+        assert_eq!(c.learned_floor_ms(), 45);
+        assert_eq!(c.cushion_ms(), 45);
+        // One 5 ms step per minute, down to the normal 30 ms floor.
+        run(&mut c, 600, 50.0, BLOCK_100);
+        assert_eq!(c.learned_floor_ms(), 40);
+        assert_eq!(c.cushion_ms(), 40);
+        run(&mut c, 600, 50.0, BLOCK_100);
+        assert_eq!(c.learned_floor_ms(), 35);
+        run(&mut c, 600, 50.0, BLOCK_100);
+        assert_eq!(c.learned_floor_ms(), 30);
+        run(&mut c, 600, 50.0, BLOCK_100);
+        assert_eq!(c.learned_floor_ms(), 30);
+        assert_eq!(c.cushion_ms(), CUSHION_FLOOR_MS);
+    }
+
+    #[test]
+    fn underrun_hold_backoff_doubles_to_120s_cap() {
+        let mut c = CushionController::new();
+        run(&mut c, 200, 50.0, BLOCK_100);
+        let expected = [15_000u64, 30_000, 60_000, 120_000, 120_000];
+        for (i, want) in expected.into_iter().enumerate() {
+            let up = c.observe(55.0, true, BLOCK_100);
+            assert_eq!(up.reason, CushionReason::RaisedUnderrun, "episode {i}");
+            assert_eq!(c.backoff_ms(), want, "episode {i}");
+            // Wait out the hold plus enough time to lower back to the learned
+            // floor before the next episode.
+            let frames = (want / 100) as usize + 200;
+            run(&mut c, frames, 50.0, BLOCK_100);
+        }
     }
 
     #[test]
@@ -403,7 +553,13 @@ mod tests {
             raised_at.is_some(),
             "a clear inference rise must raise the cushion"
         );
-        assert!(c.backoff_ms() >= CUSHION_UP_HOLD_MS);
+        // Raises caused only by the inference p95 keep the shorter 4 s hold.
+        assert_eq!(c.backoff_ms(), CUSHION_UP_HOLD_MS);
+        assert_eq!(c.backoff_ms(), 4_000);
+        let held = run(&mut c, 39, 50.0, BLOCK_100);
+        assert_eq!(held.cushion_ms, c.cushion_ms());
+        let lowered = c.observe(50.0, false, BLOCK_100);
+        assert_eq!(lowered.reason, CushionReason::Lowered);
 
         // Sustained terrible inference keeps raising but never above ceiling.
         run(&mut c, 200, 500.0, BLOCK_100);
@@ -458,6 +614,8 @@ mod tests {
         assert_eq!(c.cushion_ms(), CUSHION_FLOOR_MS);
         let up = c.observe(70.0, true, 300.0);
         assert_eq!(up.reason, CushionReason::RaisedUnderrun);
-        assert_eq!(up.cushion_ms, CUSHION_FLOOR_MS + CUSHION_STEP_UP_MS);
+        assert_eq!(up.cushion_ms, CUSHION_START_MS);
+        assert_eq!(c.learned_floor_ms(), CUSHION_LEARNED_MIN_MS);
+        assert_eq!(c.backoff_ms(), CUSHION_UNDERRUN_HOLD_MS);
     }
 }
