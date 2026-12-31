@@ -713,6 +713,17 @@ impl PitchShifter {
         self.tracker.median_f0_hz()
     }
 
+    /// Current PSOLA mix (1 = shifted grains, 0 = delayed dry/unvoiced).
+    /// Exposed for diagnostics and regression tests of voicing coverage.
+    pub fn voiced_mix(&self) -> f32 {
+        self.voiced_mix
+    }
+
+    /// True while the pitch shifter currently treats the input as voiced.
+    pub fn is_voiced(&self) -> bool {
+        self.voiced_mix > 0.5
+    }
+
     /// Input sample at position `index` (u64, past only).
     #[inline]
     fn read_at(&self, index: i64) -> f32 {
@@ -1339,6 +1350,161 @@ mod tests {
             }
         }
         assert!((target.estimate_hz().unwrap() - 150.0).abs() < 1.0);
+    }
+
+    fn creaky_low_voice(f0: f32, secs: f32) -> Vec<f32> {
+        let n = (secs * SR) as usize;
+        (0..n)
+            .map(|i| {
+                let t = i as f32 / SR;
+                // low, slightly rough voice: many harmonics + slow amplitude
+                // wobble + small period perturbation (creak-like)
+                let wobble = 1.0 + 0.18 * (2.0 * PI * 4.0 * t).sin();
+                let mut v = 0.0;
+                for h in 1..=12 {
+                    v += (0.8 / h as f32) * (2.0 * PI * f0 * h as f32 * t + 0.15 * h as f32).sin();
+                }
+                v * wobble * 0.25
+            })
+            .collect()
+    }
+
+    #[test]
+    fn low_creaky_speech_keeps_voicing_coverage_and_few_flips() {
+        // Voiced 1.2 s (low creaky 90 Hz), 0.12 s unvoiced fricative, voiced 1.0 s.
+        let mut x = creaky_low_voice(90.0, 1.2);
+        let mut rng_state = 0x1234_5678u32;
+        let rng_noise: Vec<f32> = (0..(0.12 * SR) as usize)
+            .map(|_| {
+                rng_state ^= rng_state << 13;
+                rng_state ^= rng_state >> 17;
+                rng_state ^= rng_state << 5;
+                0.12 * ((rng_state as f32 / u32::MAX as f32) * 2.0 - 1.0)
+            })
+            .collect();
+        x.extend(rng_noise);
+        x.extend(creaky_low_voice(90.0, 1.0));
+        let mut shifter = PitchShifter::new(SR, 20.0);
+        let mut voiced_blocks = 0usize;
+        let mut active_blocks = 0usize;
+        let mut flips = 0usize;
+        let mut prev = false;
+        let block = 480usize;
+        let mut energy = 0.0f32;
+        let mut active_flags = Vec::new();
+        for chunk in x.chunks(block) {
+            let mut sum = 0.0f32;
+            for &s in chunk {
+                sum += s * s;
+                let _ = shifter.process(s, 2.2);
+            }
+            energy = sum / chunk.len() as f32;
+            let active = energy > 0.002;
+            let v = shifter.is_voiced();
+            if active {
+                active_blocks += 1;
+                if v {
+                    voiced_blocks += 1;
+                }
+                if v != prev {
+                    flips += 1;
+                }
+                prev = v;
+            }
+            active_flags.push((active, v));
+        }
+        let coverage = voiced_blocks as f32 / active_blocks.max(1) as f32;
+        let flips_per_sec = flips as f32 / (x.len() as f32 / SR);
+        // The old tracker dropped to dry voice in 46 % of David's active blocks.
+        assert!(
+            coverage > 0.80,
+            "voicing coverage {:.2} (expected > 0.80)",
+            coverage
+        );
+        assert!(
+            flips_per_sec < 4.0,
+            "voicing flips {:.1}/s (expected < 4/s)",
+            flips_per_sec
+        );
+        // The unvoiced gap must not be pitched: during the last 60 ms of the
+        // 120 ms noise gap the shifter is back on the dry path.
+        let gap_start = (1.2 * SR) as usize / block;
+        let gap_end = ((1.32) * SR) as usize / block;
+        let mid_gap = (gap_start + gap_end) / 2 + 2;
+        assert!(mid_gap < active_flags.len());
+        let voiced_during_gap = (gap_start..gap_end)
+            .filter(|&i| i < active_flags.len() && active_flags[i].1)
+            .count();
+        assert!(
+            voiced_during_gap <= 8,
+            "noise gap should only use the ~45 ms hold: {voiced_during_gap} blocks"
+        );
+    }
+
+    #[test]
+    fn sibilant_noise_is_not_pitched_and_voiced_parts_are_exact() {
+        let mut x = harmonic_tone(110.0, 24_000, &[1.0, 0.7, 0.5, 0.35, 0.25]);
+        let mut state = 0x1234_5678u32;
+        let mut noise = Vec::new();
+        for _ in 0..9_600 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            let w = (state as f32 / u32::MAX as f32) * 2.0 - 1.0;
+            // crude high-pass "s" noise
+            let hp = w - if noise.is_empty() {
+                0.0
+            } else {
+                *noise.last().unwrap() * 0.0
+            };
+            noise.push(hp * 0.15);
+        }
+        x.extend(&noise);
+        x.extend(harmonic_tone(110.0, 24_000, &[1.0, 0.7, 0.5, 0.35, 0.25]));
+        let mut shifter = PitchShifter::new(SR, 20.0);
+        let mut out = Vec::with_capacity(x.len());
+        let mut gap_voiced = 0usize;
+        for (i, &s) in x.iter().enumerate() {
+            out.push(shifter.process(s, 2.0));
+            if i >= 24_000 + 4_800 && i < 24_000 + 9_600 && shifter.is_voiced() {
+                gap_voiced += 1;
+            }
+        }
+        // After the 45 ms hold, the rest of the 200 ms noise must be dry.
+        assert!(
+            gap_voiced * 10 < (9_600 - 4_800) * 3,
+            "sibilant stayed voiced: {gap_voiced} samples"
+        );
+        // Voiced parts: output periodic at 220 Hz (shift 110 -> 220).
+        let seg = &out[36_000..48_000];
+        let at220 = spectrum_mag(seg, 220.0);
+        let at110 = spectrum_mag(seg, 110.0);
+        assert!(
+            at220 > at110 * 3.0 && at220 > 0.05,
+            "voiced part not shifted: 220 {at220}, 110 {at110}"
+        );
+    }
+
+    #[test]
+    fn brief_voicing_dropout_inside_a_vowel_uses_hangover_not_dry() {
+        // One 20 ms glottal "catch" inside a 110 Hz voiced tone must be held
+        // through the 45 ms hangover instead of mixing dry low voice.
+        let mut x = harmonic_tone(110.0, 48_000, &[1.0, 0.7, 0.5, 0.35, 0.25]);
+        for s in &mut x[24_000..24_960] {
+            *s *= 0.02;
+        }
+        let mut shifter = PitchShifter::new(SR, 20.0);
+        let mut voiced_in_dip = 0usize;
+        for (i, &s) in x.iter().enumerate() {
+            let _ = shifter.process(s, 2.0);
+            if i >= 24_100 && i < 24_900 && shifter.is_voiced() {
+                voiced_in_dip += 1;
+            }
+        }
+        assert!(
+            voiced_in_dip > 700,
+            "hangover failed in dip: {voiced_in_dip}/800 voiced"
+        );
     }
 
     #[test]

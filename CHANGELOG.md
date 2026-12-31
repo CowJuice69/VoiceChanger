@@ -126,3 +126,6 @@ Releases).
 - RVC quality mode: 300 ms block + 300 ms left context + 40 ms lookahead + SOLA search + correlation-aware crossfade; turbo 100 ms mode for minimum latency.
 - Redesigned egui home screen (EN default, PT toggle), preset persistence, global hotkeys (`Ctrl+Alt+1..8`, `Ctrl+Alt+M`).
 - Tests: 75 passing (+1 ignored network test).
+
+
+> **Aviso (revisão posterior):** os números de HNR/jitter desta secção e das notas de v0.8.0-beta.10 foram medidos com um medidor de autocorrelação inválido (lia ~7-22 % de jitter em vozes limpas). Estão RETIRADOS; a medição validada é feita com Praat (parselmouth) e os valores antigos não devem ser citados.
