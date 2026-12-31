@@ -15,6 +15,9 @@ use vc_dsp::DspParams;
 pub const APP_DIR_NAME: &str = "VoiceChanger";
 const PRESETS_FILE: &str = "presets.json";
 const SETTINGS_FILE: &str = "settings.json";
+/// Version of the built-in preset list, stored as [`AppSettings::presets_schema`]
+/// once the matching migration ran (`1` = Baby and Woman were offered).
+pub const PRESETS_SCHEMA: u32 = 1;
 
 /// A named voice effect configuration.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -318,6 +321,9 @@ pub struct AppSettings {
     pub window_size: Option<[f32; 2]>,
     /// Last window outer position in logical points (`[x, y]`).
     pub window_pos: Option<[f32; 2]>,
+    /// Built-in preset migration already applied to `presets.json`
+    /// ([`PRESETS_SCHEMA`]; 0 in files saved by older versions).
+    pub presets_schema: u32,
     /// Last parameters in use (keeps manual tweaks across restarts).
     pub current: Preset,
 }
@@ -356,25 +362,65 @@ pub fn default_data_dir() -> PathBuf {
     PathBuf::from("voicechanger-data")
 }
 
-/// Loads presets from `presets.json`. When the file is missing or invalid the
-/// built-in presets are returned and written to disk so the user can edit them.
-pub fn load_presets(dir: &Path) -> Vec<Preset> {
+/// Loads presets from `presets.json`. When the file is missing the built-in
+/// presets are returned and written to disk so the user can edit them.
+///
+/// Damaged files are never overwritten: the original is first renamed to
+/// `presets.invalid-<n>.json`, then the entries that still parse are kept (or
+/// the built-ins when none do). A file that cannot be read is left alone.
+///
+/// `schema` is the saved [`AppSettings::presets_schema`]: built-ins added in
+/// newer versions are appended only while it is older than [`PRESETS_SCHEMA`],
+/// so deleting them later is respected.
+pub fn load_presets(dir: &Path, schema: u32) -> Vec<Preset> {
     let path = dir.join(PRESETS_FILE);
-    if let Ok(text) = fs::read_to_string(&path)
-        && let Ok(list) = serde_json::from_str::<Vec<Preset>>(text.trim_start_matches('\u{feff}'))
-        && !list.is_empty()
-    {
-        let mut presets: Vec<Preset> = list.iter().map(Preset::sanitized).collect();
+    let (mut presets, damaged) = match fs::read(&path) {
+        Ok(bytes) => parse_presets(&bytes),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => (Vec::new(), false),
+        Err(_) => return Preset::builtin(),
+    };
+    let mut changed = damaged;
+    if presets.is_empty() {
+        presets = Preset::builtin();
+        changed = true;
+    } else if schema < PRESETS_SCHEMA && merge_new_builtins(&mut presets) {
         // Older presets.json files predate Baby/Woman: append the new
         // built-ins once and persist the upgraded list.
-        if merge_new_builtins(&mut presets) {
-            let _ = save_presets(dir, &presets);
-        }
-        return presets;
+        changed = true;
     }
-    let builtins = Preset::builtin();
-    let _ = save_presets(dir, &builtins);
-    builtins
+    if changed && (!damaged || set_aside(&path)) {
+        let _ = save_presets(dir, &presets);
+    }
+    presets
+}
+
+/// Parses a `presets.json`, skipping invalid entries. The flag is `true` when
+/// something in the file could not be used.
+fn parse_presets(bytes: &[u8]) -> (Vec<Preset>, bool) {
+    let Ok(entries) = serde_json::from_slice::<Vec<serde_json::Value>>(strip_bom(bytes)) else {
+        return (Vec::new(), true);
+    };
+    let total = entries.len();
+    let presets: Vec<Preset> = entries
+        .into_iter()
+        .filter_map(|entry| serde_json::from_value::<Preset>(entry).ok())
+        .map(|preset| preset.sanitized())
+        .collect();
+    let damaged = presets.len() != total;
+    (presets, damaged)
+}
+
+fn strip_bom(bytes: &[u8]) -> &[u8] {
+    bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes)
+}
+
+/// Renames a damaged `<name>.json` to the first free `<name>.invalid-<n>.json`
+/// so its contents can be recovered by hand. Returns `false` when that failed.
+fn set_aside(path: &Path) -> bool {
+    (1..1000)
+        .map(|n| path.with_extension(format!("invalid-{n}.json")))
+        .find(|backup| !backup.exists())
+        .is_some_and(|backup| fs::rename(path, backup).is_ok())
 }
 
 /// Saves presets to `presets.json` atomically (temp file + rename).
@@ -383,19 +429,23 @@ pub fn save_presets(dir: &Path, presets: &[Preset]) -> io::Result<()> {
     write_json(&dir.join(PRESETS_FILE), &sanitized)
 }
 
-/// Loads `settings.json`, falling back to defaults when missing or invalid.
+/// Loads `settings.json`, falling back to defaults when missing or invalid. An
+/// invalid file is kept as `settings.invalid-<n>.json`, since the next save
+/// would otherwise replace it with the defaults.
 pub fn load_settings(dir: &Path) -> AppSettings {
-    match fs::read_to_string(dir.join(SETTINGS_FILE)) {
-        Ok(text) => {
-            match serde_json::from_str::<AppSettings>(text.trim_start_matches('\u{feff}')) {
-                Ok(mut settings) => {
-                    settings.current = settings.current.sanitized();
-                    settings
-                }
-                Err(_) => AppSettings::default(),
-            }
+    let path = dir.join(SETTINGS_FILE);
+    let Ok(bytes) = fs::read(&path) else {
+        return AppSettings::default();
+    };
+    match serde_json::from_slice::<AppSettings>(strip_bom(&bytes)) {
+        Ok(mut settings) => {
+            settings.current = settings.current.sanitized();
+            settings
         }
-        Err(_) => AppSettings::default(),
+        Err(_) => {
+            set_aside(&path);
+            AppSettings::default()
+        }
     }
 }
 
@@ -424,6 +474,11 @@ mod tests {
 
     fn temp_dir(tag: &str) -> PathBuf {
         std::env::temp_dir().join(format!("vc-presets-{tag}-{}", std::process::id()))
+    }
+
+    /// Loads like the first start after an update from an older version.
+    fn load_presets(dir: &Path) -> Vec<Preset> {
+        super::load_presets(dir, 0)
     }
 
     #[test]
@@ -621,6 +676,71 @@ mod tests {
     }
 
     #[test]
+    fn damaged_presets_are_kept_aside_and_valid_entries_survive() {
+        let dir = temp_dir("damaged");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(PRESETS_FILE);
+
+        // One wrong-typed value must not cost the user the other presets.
+        let damaged = r#"[{"name": "Mine", "pitch_semitones": 3},
+            {"name": "Broken", "pitch_semitones": "high"}]"#;
+        fs::write(&path, damaged).unwrap();
+        let loaded = load_presets(&dir);
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].name, "Mine");
+        assert_eq!(loaded[0].pitch_semitones, 3.0);
+        let backup = |n: u32| dir.join(format!("presets.invalid-{n}.json"));
+        assert_eq!(fs::read_to_string(backup(1)).unwrap(), damaged);
+        // The salvaged list is now a valid file: no second backup is made.
+        assert_eq!(load_presets(&dir), loaded);
+        assert!(!backup(2).exists());
+
+        // Invalid UTF-8 / JSON is kept too, without replacing the first backup.
+        fs::write(&path, b"[{\"name\": \"\xFF\"}]").unwrap();
+        assert_eq!(load_presets(&dir), Preset::builtin());
+        assert_eq!(fs::read(backup(2)).unwrap(), b"[{\"name\": \"\xFF\"}]");
+        assert_eq!(fs::read_to_string(backup(1)).unwrap(), damaged);
+
+        // A presets.json that exists but cannot be read is not replaced.
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert_eq!(load_presets(&dir), Preset::builtin());
+        assert!(path.is_dir());
+        assert!(!backup(3).exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn deleted_new_builtins_stay_deleted_after_the_migration() {
+        let dir = temp_dir("deleted-builtins");
+        let _ = fs::remove_dir_all(&dir);
+        let mut presets = load_presets(&dir);
+        presets.retain(|preset| preset.name != "Baby" && preset.name != "Woman");
+        save_presets(&dir, &presets).unwrap();
+        assert_eq!(super::load_presets(&dir, PRESETS_SCHEMA), presets);
+        // Settings from older versions still get the one-time migration.
+        assert_eq!(AppSettings::default().presets_schema, 0);
+        assert_eq!(super::load_presets(&dir, 0).len(), presets.len() + 2);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn damaged_settings_are_kept_aside() {
+        let dir = temp_dir("damaged-settings");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let damaged = r#"{"monitor": "yes", "rvc_model": "mine"}"#;
+        fs::write(dir.join(SETTINGS_FILE), damaged).unwrap();
+        assert_eq!(load_settings(&dir), AppSettings::default());
+        save_settings(&dir, &AppSettings::default()).unwrap();
+        let backup = dir.join("settings.invalid-1.json");
+        assert_eq!(fs::read_to_string(backup).unwrap(), damaged);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn settings_persist_to_disk() {
         let dir = temp_dir("settings");
         let _ = fs::remove_dir_all(&dir);
@@ -644,6 +764,7 @@ mod tests {
             close_to_tray: Some(false),
             window_size: Some([900.0, 1000.0]),
             window_pos: Some([120.0, 80.0]),
+            presets_schema: PRESETS_SCHEMA,
             current: Preset {
                 name: "Radio".to_string(),
                 drive_db: 9.0,

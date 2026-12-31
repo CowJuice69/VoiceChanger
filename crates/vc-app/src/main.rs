@@ -28,7 +28,8 @@ use vc_cable::CableEndpoints;
 use vc_dsp::{DspParams, estimate_dsp_latency_ms};
 use vc_neural::ModelEntry;
 use vc_presets::{
-    AppSettings, Preset, default_data_dir, load_presets, load_settings, save_presets, save_settings,
+    AppSettings, PRESETS_SCHEMA, Preset, default_data_dir, load_presets, load_settings,
+    save_presets, save_settings,
 };
 
 /// Number of presets reachable through global hotkeys (Ctrl+Alt+1..8).
@@ -616,7 +617,8 @@ impl VoiceChangerApp {
     fn new(settings: AppSettings, data_dir: std::path::PathBuf) -> Self {
         // Remove the previous executable left behind by an in-app update.
         updater::cleanup_old_exe();
-        let presets = load_presets(&data_dir);
+        let presets = load_presets(&data_dir, settings.presets_schema);
+        let presets_migrated = settings.presets_schema < PRESETS_SCHEMA;
         let lang = Lang::from_code(settings.language.as_deref());
 
         // Neural models: the built-in demo is (re)written on start; user models
@@ -829,6 +831,9 @@ impl VoiceChangerApp {
             diagnostics_copied_at: None,
         };
         app.refresh_devices();
+        if presets_migrated {
+            app.mark_dirty();
+        }
         if app.hotkey_manager.is_none() {
             app.engine_error = Some(
                 app.lang
@@ -870,6 +875,7 @@ impl VoiceChangerApp {
             close_to_tray: Some(self.close_to_tray),
             window_size: self.window_size,
             window_pos: self.window_pos,
+            presets_schema: PRESETS_SCHEMA,
             current: Preset::from_dsp("current", &self.params),
         };
         if let Err(err) = save_settings(&self.data_dir, &settings) {
