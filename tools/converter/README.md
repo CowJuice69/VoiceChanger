@@ -26,5 +26,5 @@ Example:
 ```powershell
 python tools\build_converter_pack.py `
   --embed-zip python-3.14.2-embed-amd64.zip `
-  --out dist\VoiceChanger-Converter-Pack-0.8.0-beta.9-windows-x64.zip
+  --out dist\VoiceChanger-Converter-Pack-0.8.0-beta.10-windows-x64.zip
 ```

@@ -6,7 +6,7 @@
 # Third-Party License Texts — VoiceChanger
 
 Generated with [`cargo about`](https://github.com/EmbarkStudios/cargo-about) from `Cargo.lock`
-(version 0.8.0-beta.9). This file carries the full license texts and copyright notices for the
+(version 0.8.0-beta.10). This file carries the full license texts and copyright notices for the
 third-party Rust crates in the workspace's dependency graph (574 third-party crates, plus the
 8 `vc-*` project crates for completeness). The component overview (VB-Cable, ONNX Runtime,
 DirectML, bundled fonts, downloaded models) lives in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
@@ -473,14 +473,14 @@ whenever `Cargo.lock` changes.
 | utf8_iter | 1.1.0 | Apache-2.0 OR MIT |
 | utf_types | 1.0.0 | Apache-2.0 OR MIT |
 | uuid | 1.30.0 | Apache-2.0 OR MIT |
-| vc-app | 0.8.0-beta.9 | MIT |
-| vc-audio | 0.8.0-beta.9 | MIT |
-| vc-cable | 0.8.0-beta.9 | MIT |
-| vc-dsp | 0.8.0-beta.9 | MIT |
-| vc-neural | 0.8.0-beta.9 | MIT |
-| vc-ort | 0.8.0-beta.9 | MIT |
-| vc-presets | 0.8.0-beta.9 | MIT |
-| vc-rvc | 0.8.0-beta.9 | MIT |
+| vc-app | 0.8.0-beta.10 | MIT |
+| vc-audio | 0.8.0-beta.10 | MIT |
+| vc-cable | 0.8.0-beta.10 | MIT |
+| vc-dsp | 0.8.0-beta.10 | MIT |
+| vc-neural | 0.8.0-beta.10 | MIT |
+| vc-ort | 0.8.0-beta.10 | MIT |
+| vc-presets | 0.8.0-beta.10 | MIT |
+| vc-rvc | 0.8.0-beta.10 | MIT |
 | vcpkg | 0.2.15 | MIT OR Apache-2.0 |
 | vello_common | 0.4.0 | Apache-2.0 OR MIT |
 | vello_cpu | 0.4.0 | Apache-2.0 OR MIT |
@@ -13018,14 +13018,14 @@ SOFTWARE.
 ### MIT License (MIT)
 
 Used by:
-* vc-app 0.8.0-beta.9
-* vc-audio 0.8.0-beta.9
-* vc-cable 0.8.0-beta.9
-* vc-dsp 0.8.0-beta.9
-* vc-neural 0.8.0-beta.9
-* vc-ort 0.8.0-beta.9
-* vc-presets 0.8.0-beta.9
-* vc-rvc 0.8.0-beta.9
+* vc-app 0.8.0-beta.10
+* vc-audio 0.8.0-beta.10
+* vc-cable 0.8.0-beta.10
+* vc-dsp 0.8.0-beta.10
+* vc-neural 0.8.0-beta.10
+* vc-ort 0.8.0-beta.10
+* vc-presets 0.8.0-beta.10
+* vc-rvc 0.8.0-beta.10
 * block2 0.5.1 — https://github.com/madsmtm/objc2
 * block2 0.6.2 — https://github.com/madsmtm/objc2
 * dispatch 0.2.0 — http://github.com/SSheldon/rust-dispatch

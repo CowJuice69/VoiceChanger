@@ -177,7 +177,9 @@ fn auto_pitch_readout(
     target_f0: f32,
 ) -> String {
     match (auto_on, status) {
-        (true, Some((Some(f0), shift))) => format!("{f0:.0} Hz → {target_f0:.0} Hz ({shift:+.1} st)"),
+        (true, Some((Some(f0), shift))) => {
+            format!("{f0:.0} Hz → {target_f0:.0} Hz ({shift:+.1} st)")
+        }
         (true, _) => {
             if lang.is_pt() {
                 format!("alvo {target_f0:.0} Hz (à espera de fala)")
@@ -5869,7 +5871,10 @@ mod tests {
                     || legacy.contains("Tom automático"),
                 "{legacy}"
             );
-            assert!(legacy.contains("OFF") || legacy.contains("DESLIGADO"), "{legacy}");
+            assert!(
+                legacy.contains("OFF") || legacy.contains("DESLIGADO"),
+                "{legacy}"
+            );
         }
     }
 }
