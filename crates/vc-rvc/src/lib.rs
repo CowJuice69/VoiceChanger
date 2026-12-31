@@ -26,8 +26,9 @@ pub mod stream;
 use std::fmt;
 
 pub use download::{
-    BASE_FILES, BaseFileStatus, base_model_status, base_models_ready, download_verified,
-    download_verified_with, ensure_base_models, part_path, sha256_file, verify_file,
+    BASE_FILES, BaseFileStatus, base_model_status, base_models_ready, download_agent,
+    download_verified, download_verified_with, ensure_base_models, part_path, sha256_file,
+    verify_file,
 };
 pub use faiss::{
     DEFAULT_INDEX_RATE, DEFAULT_PROTECT, FaissIndex, find_index_in_dir, protect_weight,

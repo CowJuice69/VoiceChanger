@@ -6,8 +6,9 @@
 //!
 //! 1. downloads the new `voicechanger.exe` into `<data_dir>/update/`, verifying
 //!    size and the SHA-256 digest published by GitHub for the release asset;
-//! 2. [`install_update`] renames the running exe to `voicechanger.old.exe`,
-//!    places the new exe at the original path, starts it and the caller exits;
+//! 2. [`install_update`] copies the new exe beside the running one, renames the
+//!    running exe to `voicechanger.old.exe`, renames the copy to the original
+//!    path, starts it and the caller exits;
 //! 3. the new process deletes the old exe at startup ([`cleanup_old_exe`]).
 //!
 //! No admin rights or installer are needed as long as the app folder is
@@ -183,9 +184,7 @@ pub fn download_update(
     let part = dest.with_extension("part");
     let _ = fs::remove_file(&part);
 
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(20))
-        .build();
+    let agent = vc_rvc::download_agent();
     let user_agent = format!("VoiceChanger/{CURRENT_VERSION}");
     let response = agent
         .get(&info.download_url)
@@ -263,18 +262,7 @@ pub fn install_update(new_exe: &Path) -> Result<(), String> {
     }
     let current = std::env::current_exe()
         .map_err(|err| format!("could not locate the running executable: {err}"))?;
-    let backup = current.with_extension("old.exe");
-    let _ = fs::remove_file(&backup);
-    // Windows cannot overwrite a running .exe, but it can rename it.
-    fs::rename(&current, &backup).map_err(|err| {
-        format!(
-            "could not replace the running executable (is the app folder writable?): {err}"
-        )
-    })?;
-    if let Err(err) = fs::copy(new_exe, &current) {
-        let _ = fs::rename(&backup, &current);
-        return Err(format!("could not install the new version: {err}"));
-    }
+    let backup = swap_exe(new_exe, &current)?;
     match std::process::Command::new(&current).spawn() {
         Ok(_) => {
             let _ = fs::remove_file(new_exe);
@@ -288,12 +276,42 @@ pub fn install_update(new_exe: &Path) -> Result<(), String> {
     }
 }
 
+/// Puts `new_exe` at `current` and returns the path of the previous executable.
+///
+/// The slow part (copying, possibly from another drive) goes to a temporary
+/// file beside the target, so an interruption or a full disk never leaves a
+/// partial executable at `current`; only two renames touch the real path.
+fn swap_exe(new_exe: &Path, current: &Path) -> Result<PathBuf, String> {
+    let staged = current.with_extension("new.exe");
+    let backup = current.with_extension("old.exe");
+    let copied = fs::copy(new_exe, &staged)
+        .and_then(|_| File::options().write(true).open(&staged)?.sync_all());
+    if let Err(err) = copied {
+        let _ = fs::remove_file(&staged);
+        return Err(format!(
+            "could not copy the new version (is the app folder writable?): {err}"
+        ));
+    }
+    let _ = fs::remove_file(&backup);
+    // Windows cannot overwrite a running .exe, but it can rename it.
+    if let Err(err) = fs::rename(current, &backup) {
+        let _ = fs::remove_file(&staged);
+        return Err(format!("could not replace the running executable: {err}"));
+    }
+    if let Err(err) = fs::rename(&staged, current) {
+        let _ = fs::rename(&backup, current);
+        let _ = fs::remove_file(&staged);
+        return Err(format!("could not install the new version: {err}"));
+    }
+    Ok(backup)
+}
+
 /// Removes the previous executable left behind by an update (best effort;
-/// called at startup by the new version).
+/// called at startup by the new version), plus an interrupted copy.
 pub fn cleanup_old_exe() {
     if let Ok(current) = std::env::current_exe() {
-        let backup = current.with_extension("old.exe");
-        let _ = fs::remove_file(backup);
+        let _ = fs::remove_file(current.with_extension("old.exe"));
+        let _ = fs::remove_file(current.with_extension("new.exe"));
     }
 }
 
@@ -392,6 +410,33 @@ mod tests {
             select_update_from_json(json, &version("0.7.0-beta.1")).unwrap(),
             None
         );
+    }
+
+    #[test]
+    fn exe_swap_keeps_the_old_version_and_survives_a_failed_copy() {
+        let dir = std::env::temp_dir().join(format!("vc-upd-swap-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let current = dir.join("voicechanger.exe");
+        let staged = dir.join("voicechanger.new.exe");
+        let download = dir.join("download.exe");
+        fs::write(&current, b"old").unwrap();
+
+        // The copy fails (missing source): the installed exe is untouched.
+        assert!(swap_exe(&download, &current).is_err());
+        assert_eq!(fs::read(&current).unwrap(), b"old");
+        assert!(!staged.exists());
+
+        // A stale backup and staged copy from earlier attempts are replaced.
+        fs::write(&download, b"new").unwrap();
+        fs::write(&staged, b"partial").unwrap();
+        fs::write(dir.join("voicechanger.old.exe"), b"older").unwrap();
+        let backup = swap_exe(&download, &current).unwrap();
+        assert_eq!(backup, dir.join("voicechanger.old.exe"));
+        assert_eq!(fs::read(&current).unwrap(), b"new");
+        assert_eq!(fs::read(&backup).unwrap(), b"old");
+        assert!(!staged.exists());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

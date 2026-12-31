@@ -2434,6 +2434,8 @@ impl VoiceChangerApp {
             return;
         };
         self.persist_settings();
+        // `process::exit` skips `on_exit`: finalize the WAV file first.
+        self.finish_recording(true);
         match updater::install_update(&path) {
             Ok(()) => std::process::exit(0),
             Err(err) => {

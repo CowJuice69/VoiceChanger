@@ -10,10 +10,28 @@ use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
 use crate::{BASE_CONTENTVEC_FILE, BASE_RMVPE_FILE, RvcError};
+
+/// Longest wait for more data before a download fails. `ureq` waits forever by
+/// default, which would hang on a stalled server and never notice a cancel.
+const READ_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// HTTP agent for large downloads: connecting and every single read have a
+/// deadline, the transfer as a whole does not.
+pub fn download_agent() -> ureq::Agent {
+    agent_with_read_timeout(READ_TIMEOUT)
+}
+
+fn agent_with_read_timeout(read_timeout: Duration) -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(20))
+        .timeout_read(read_timeout)
+        .build()
+}
 
 /// One file the RVC pipeline needs from the network.
 #[derive(Clone, Copy, Debug)]
@@ -142,6 +160,27 @@ pub fn download_verified_with(
     cancel: Option<&AtomicBool>,
     progress: &mut dyn FnMut(u64, u64),
 ) -> Result<(), RvcError> {
+    let agent = download_agent();
+    download_with_agent(
+        &agent,
+        url,
+        dest,
+        expected_sha256,
+        expected_size,
+        cancel,
+        progress,
+    )
+}
+
+fn download_with_agent(
+    agent: &ureq::Agent,
+    url: &str,
+    dest: &Path,
+    expected_sha256: &str,
+    expected_size: u64,
+    cancel: Option<&AtomicBool>,
+    progress: &mut dyn FnMut(u64, u64),
+) -> Result<(), RvcError> {
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|err| RvcError::new(format!("failed to create {}: {err}", parent.display())))?;
@@ -180,7 +219,7 @@ pub fn download_verified_with(
         if is_cancelled() {
             return Err(RvcError::new("download cancelled"));
         }
-        let mut request = ureq::get(url);
+        let mut request = agent.get(url);
         if offset > 0 {
             request = request.set("Range", &format!("bytes={offset}-"));
         }
@@ -543,6 +582,33 @@ mod tests {
             "second request: {}",
             seen[1]
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stalled_download_times_out_and_keeps_the_part() {
+        let (dir, dest, part) = temp_file("stalled");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/file.bin", listener.local_addr().unwrap());
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        let server = thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut head = [0u8; 1024];
+            let _ = socket.read(&mut head);
+            let _ = socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\nabc");
+            // Keep the connection open without sending anything else.
+            let _ = done_rx.recv_timeout(Duration::from_secs(20));
+        });
+        let agent = agent_with_read_timeout(Duration::from_millis(300));
+        let started = std::time::Instant::now();
+        let err =
+            download_with_agent(&agent, &url, &dest, "00", 1000, None, &mut |_, _| {}).unwrap_err();
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert!(err.to_string().contains("network error"), "{err}");
+        assert!(!dest.exists());
+        assert_eq!(std::fs::read(&part).unwrap(), b"abc");
+        drop(done_tx);
+        server.join().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 
