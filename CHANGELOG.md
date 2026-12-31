@@ -14,7 +14,8 @@ Releases).
 - **Effects are soft-limited** above -1 dBFS like the AI voice, so boosted presets do not clip hard.
 - **Downloads time out** after 30 s without data instead of hanging, which also lets a cancel through.
 - **Updater:** the new exe is copied beside the old one and renamed into place, and an active WAV recording is finalized before the restart.
-- Tests: 142 passing (+3 ignored network tests). No new dependencies.
+- **Home screen layout cleanup (no audio/settings changes):** the Real voice (AI) tab now always shows only the voice picker, Pitch, Noise suppression and active warnings/errors; processing block, minimum latency, context/SOLA note, noise filter, gate, level matching, index retrieval, protect, index line and model details live in one collapsed-by-default **Advanced voice settings** section whose header shows the current block size (plain labels, technical tooltips kept). The Turn On/Off button and its status line sit in a fixed bottom panel outside the scroll area on every tab. Aligned slider rows (shared helper in `ui_kit.rs`, unit-tested) and the pitch/noise suppression rows share one label/slider/value grid in English and Portuguese.
+- Tests: 143 passing (+3 ignored network tests). No new dependencies.
 
 ## v0.8.0-beta.9 — 2026-12-31
 
