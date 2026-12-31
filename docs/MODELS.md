@@ -71,7 +71,8 @@ Create `%APPDATA%\VoiceChanger\models\rvc\<id>\` with `rvc.json`, the generator 
   "speaker_id": 0,
   "f0": true,
   "generator_file": "generator.onnx",
-  "index_file": "added_IVF2182_Flat_nprobe_1_my_voice.index"
+  "index_file": "added_IVF2182_Flat_nprobe_1_my_voice.index",
+  "target_f0": 230
 }
 ```
 
@@ -88,8 +89,13 @@ Create `%APPDATA%\VoiceChanger\models\rvc\<id>\` with `rvc.json`, the generator 
 | `f0` | yes | Must be `true` |
 | `generator_file` | yes | Plain file name of the ONNX generator inside the voice folder |
 | `index_file` | no | Plain `.index` file name to pick a specific retrieval index (otherwise auto-detected) |
+| `target_f0` | no | Target speaking f0 of the voice in Hz (60–600). Omit to use the default **210 Hz**; set it per voice to tune automatic pitch (e.g. 230 for a deeper female voice, 300 for a high one). It is never inferred from the model name. |
 
-Paths (`/`, `\`, `..`) are rejected in `generator_file` and `index_file`. Unknown fields are ignored; missing optional fields fall back to defaults. Invalid packs (missing license/consent, wrong hop, missing generator) are ignored by the voice discovery and are not listed.
+Paths (`/`, `\`, `..`) are rejected in `generator_file` and `index_file`. Unknown fields are ignored; missing optional fields fall back to defaults. Invalid packs (missing license/consent, wrong hop, missing generator, or `target_f0` outside 60–600 Hz) are ignored by the voice discovery and are not listed.
+
+**Automatic pitch (`target_f0`):** in *Real voice (AI)*, **Automatic pitch** is on by default (unless an older settings file already had a custom Pitch value). The worker tracks the speaker's median voiced f0 from the RMVPE frames it already computes, adapts it slowly (no jumps inside a sentence), and adds a semitone shift towards the voice's `target_f0` (default 210 Hz); the **Pitch** slider stays as a manual offset. For example a 110 Hz speaker with a 210 Hz target gets about +11.2 st instead of driving a female model at 110 Hz (which sounds creaky). Turn the checkbox off to use only the manual transposition. The current estimate and shift are shown next to the checkbox while the engine runs. `target_f0` changes require restarting the voice (change `rvc.json`, then reselect the voice or restart the app). Offline `convert_wav` still applies only its `--transpose` argument.
+
+**Latent noise:** the ONNX generator multiplies `rnd` directly by `exp(logs_p)`, whereas the PyTorch RVC posterior sampler uses `randn * 0.66666`. VoiceChanger now feeds `rnd` with standard deviation **0.66666** (both installed ONNX graphs were inspected and contain no such factor).
 
 ## Retrieval index (`.index`, FAISS)
 
