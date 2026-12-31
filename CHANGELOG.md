@@ -1,6 +1,12 @@
 # Changelog
 
-All notable changes of VoiceChanger. Detailed release notes for every version
+All notable changes of VoiceChanger.
+
+## Unreleased — voice effects review 2
+
+- **Woman and Baby softened**: target f0 lowered to 200 Hz / 300 Hz (formants +2.5 / +5.5 st); the effects target-pitch estimate freezes after its first locked agreement (no wobble from later medians; new speakers still re-latch). Three listening candidates per preset (A natural = app default, B brighter, C softer) in `dist/ouvir/EFEITOS`; before/after matched-loudness WAVs for all 11 presets on a 87 Hz male TTS and 174 Hz female TTS. Adult DSP voices are still approximations, not real baby/woman voices.
+- **Proven defects fixed in the other nine**: Radio (was +8–9 dB, clipping, gate -30), Megaphone (+10.5 dB, gate -30) and Robot (+5 dB, clipping) brought back to near-dry loudness without clipping and with gentler gates; High/Chipmunk/Deep/Monster/Cave gains compensated for pitch/formant level changes; character/EQ/drive/reverb preserved. Offline engine comparison: current TD-PSOLA kept; LPC-residual PSOLA prototype (time-varying inverse filtering) produced clipping/worse jitter and STFT prototype (bin-shift phase vocoder) was weaker on low voices, so neither ships. Preset schema 3 migrates only exact beta.10 built-ins, preserving names/hotkeys/user edits.
+- Tests: 199 passing (+3 ignored). No new dependency. Detailed release notes for every version
 live in [`docs/releases/`](docs/releases/) (the same text published on GitHub
 Releases).
 

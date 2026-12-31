@@ -95,7 +95,7 @@ impl DspParams {
     /// Returns a copy with every parameter clamped to its safe range.
     pub fn clamped(self) -> Self {
         Self {
-            pitch_semitones: clamp_finite(self.pitch_semitones, -12.0, 12.0, 0.0),
+            pitch_semitones: clamp_finite(self.pitch_semitones, -24.0, 24.0, 0.0),
             formant_semitones: clamp_finite(self.formant_semitones, -12.0, 12.0, 0.0),
             gate_threshold_db: clamp_finite(self.gate_threshold_db, -80.0, 0.0, -50.0),
             gate_attack_ms: clamp_finite(self.gate_attack_ms, 0.2, 200.0, 5.0),
@@ -345,6 +345,9 @@ pub struct DspChain {
     gate: NoiseGate,
     formant: FormantWarper,
     pitch: PitchShifter,
+    /// LPC-residual PSOLA engine (same pitch tracker/marks, grains cut from
+    /// the LPC residual and the envelope re-applied by an all-pole filter).
+    pitch_lpc: PitchShifter,
     eq: ToneEq,
     drive: DriveRobot,
     reverb: Reverb,
@@ -360,6 +363,7 @@ impl DspChain {
             gate: NoiseGate::new(sr),
             formant: FormantWarper::new(sr),
             pitch: PitchShifter::new(sr, pitch_window_ms),
+            pitch_lpc: PitchShifter::new_with_lpc(sr, pitch_window_ms, true),
             eq: ToneEq::new(sr),
             drive: DriveRobot::new(),
             reverb: Reverb::new(sr),
@@ -375,6 +379,7 @@ impl DspChain {
         self.gate.reset();
         self.formant.reset();
         self.pitch.reset();
+        self.pitch_lpc.reset();
         self.eq.reset();
         self.drive.reset();
         self.reverb.reset();
@@ -413,7 +418,19 @@ impl DspChain {
     /// fallback path (when the neural stage stops converting) so the fallback
     /// keeps the full effects voice instead of leaking a raw/gated microphone.
     pub fn process_after_gate(&mut self, block: &mut [f32], p: &DspParams) {
+        self.process_after_gate_engine(block, p, 0);
+    }
+
+    /// Processes one block with an explicit pitch engine: `0` = TD-PSOLA,
+    /// `1` = LPC-residual PSOLA. Used by the offline engine comparison.
+    pub fn process_block_engine(&mut self, block: &mut [f32], p: &DspParams, engine: u8) {
+        self.process_gate(block, p);
+        self.process_after_gate_engine(block, p, engine);
+    }
+
+    pub fn process_after_gate_engine(&mut self, block: &mut [f32], p: &DspParams, engine: u8) {
         let p = p.clamped();
+        let use_lpc = engine == 1;
         // Target-f0 presets (Woman, Baby, custom) adapt the pitch shift to the
         // speaker's tracked median f0; the manual Pitch slider is an offset.
         // The first estimate is locked only after a short agreement and then
@@ -422,7 +439,11 @@ impl DspChain {
         let effective_pitch = match p.target_f0 {
             Some(target_hz) => {
                 let elapsed_s = block.len() as f32 / self.sample_rate;
-                let median = self.pitch.median_f0_hz();
+                let median = if use_lpc {
+                    self.pitch_lpc.median_f0_hz()
+                } else {
+                    self.pitch.median_f0_hz()
+                };
                 let auto = self.target_pitch.update(median, elapsed_s, target_hz);
                 (p.pitch_semitones + auto).clamp(-12.0, 24.0)
             }
@@ -433,6 +454,12 @@ impl DspChain {
                 self.target_pitch.reset();
                 p.pitch_semitones
             }
+        };
+        let p = &p;
+        let pitch_engine: &mut PitchShifter = if use_lpc {
+            &mut self.pitch_lpc
+        } else {
+            &mut self.pitch
         };
         let ratio = ratio_from_semitones(effective_pitch);
         // The TD-PSOLA pitch shifter copies grains verbatim, so it moves pitch
@@ -453,7 +480,7 @@ impl DspChain {
                 self.formant.reset();
                 *sample
             };
-            let pitched = self.pitch.process(formed, ratio);
+            let pitched = pitch_engine.process(formed, ratio);
             let toned = self.eq.process(pitched);
             let driven = self.drive.process(toned, p.drive_db, p.robot_mix, sr);
             let reverbed = self.reverb.process(driven, p.reverb_mix);
@@ -466,6 +493,7 @@ impl DspChain {
     pub fn reset_effects(&mut self) {
         self.formant.reset();
         self.pitch.reset();
+        self.pitch_lpc.reset();
         self.eq.reset();
         self.drive.reset();
         self.reverb.reset();
@@ -531,7 +559,7 @@ mod tests {
             target_f0: Some(9999.0),
         }
         .clamped();
-        assert_eq!(p.pitch_semitones, 12.0);
+        assert_eq!(p.pitch_semitones, 24.0);
         assert_eq!(p.formant_semitones, 0.0);
         assert_eq!(p.gate_threshold_db, 0.0);
         assert_eq!(p.gate_attack_ms, 0.2);

@@ -54,8 +54,6 @@ pub const TARGET_F0_MAX_HZ: f32 = 600.0;
 pub const TARGET_MIN_SHIFT_ST: f32 = -12.0;
 /// Largest automatic shift towards a target f0 (semitones; ratio 4).
 pub const TARGET_MAX_SHIFT_ST: f32 = 24.0;
-/// Adaptation time constant of the effects speaker-f0 estimate (seconds).
-pub const TARGET_ADAPT_TAU_S: f32 = 2.0;
 /// Maximum glide of the automatic shift per second (semitones/s).
 pub const TARGET_MAX_SHIFT_SLEW_ST_PER_S: f32 = 1.5;
 /// Minimum continuous agreement before the first estimate is locked (s).
@@ -184,11 +182,10 @@ impl TargetPitch {
                 }
                 Some(est) => {
                     if (sample - est).abs() <= TARGET_OUTLIER_OCTAVES {
+                        // First estimate is frozen: small drift of the median
+                        // f0 must not modulate the applied shift (no wobble).
                         self.relatch_log2 = None;
                         self.relatch_s = 0.0;
-                        let alpha = 1.0 - (-dt / TARGET_ADAPT_TAU_S).exp();
-                        let step = (alpha * (sample - est)).clamp(-0.05, 0.05);
-                        self.estimate_log2 = Some(est + step);
                     } else {
                         let consistent = self.relatch_log2.is_some_and(|candidate| {
                             (sample - candidate).abs() <= TARGET_AGREEMENT_OCTAVES
@@ -522,13 +519,47 @@ impl F0Tracker {
     }
 }
 
+/// LPC order used by the residual-driven PSOLA engine.
+const LPC_ORDER: usize = 22;
+/// LPC analysis window in samples at 48 kHz (20 ms).
+const LPC_WINDOW_MS: f32 = 20.0;
+/// LPC update interval in milliseconds (5 ms).
+const LPC_HOP_MS: f32 = 5.0;
+/// Pre-emphasis coefficient (inverse is applied after synthesis).
+const LPC_PREEMPH: f32 = 0.95;
+
 /// TD-PSOLA pitch shifter. `ratio > 1` raises the pitch, `ratio < 1` lowers
-/// it; formants are preserved inside the copied grains.
+/// it; formants are preserved inside the copied grains. With `lpc_residual`
+/// the grains are cut from the pre-emphasised LPC residual and the spectral
+/// envelope is re-applied by an all-pole synthesis filter after overlap-add
+/// (LPC residual PSOLA).
 #[derive(Clone, Debug)]
 pub struct PitchShifter {
     window_ms: f32,
     sample_rate: f32,
     latency: usize,
+    lpc_enabled: bool,
+    res_ring: Vec<f32>,
+    pre_ring: Vec<f32>,
+    /// Reflection coefficients (PARCOR) of the current / target envelope.
+    /// Lattice filtering is used instead of direct-form LPC so changing
+    /// coefficients cannot make the synthesis filter unstable.
+    lpc_k: [f32; LPC_ORDER],
+    lpc_k_target: [f32; LPC_ORDER],
+    /// Delayed reflection-coefficient history (one vector per sample of
+    /// latency) so synthesis at output time n uses the envelope that belongs
+    /// to the residual timeline n - latency.
+    lpc_hist: Vec<[f32; LPC_ORDER]>,
+    lpc_smooth: f32,
+    lpc_ana_b: [f32; LPC_ORDER],
+    lpc_syn_b: [f32; LPC_ORDER],
+    lpc_work: Vec<f32>,
+    lpc_window: Vec<f32>,
+    lpc_hop: usize,
+    lpc_counter: usize,
+    synth_ready: bool,
+    prev_x: f32,
+    deemph_prev: f32,
     ring: Vec<f32>,
     /// Causal boxcar-smoothed copy of `ring` (2.5 ms) used for pitch-mark
     /// peak picking: it removes formant ringing so each pitch period has one
@@ -549,6 +580,12 @@ pub struct PitchShifter {
 
 impl PitchShifter {
     pub fn new(sample_rate: f32, window_ms: f32) -> Self {
+        Self::new_with_lpc(sample_rate, window_ms, false)
+    }
+
+    /// Creates a pitch shifter using either the plain time-domain PSOLA
+    /// grains (`lpc_residual = false`) or LPC-residual PSOLA (`true`).
+    pub fn new_with_lpc(sample_rate: f32, window_ms: f32, lpc_residual: bool) -> Self {
         let sr = sample_rate.max(8_000.0);
         let window_ms = window_ms.clamp(5.0, 100.0);
         let latency = ((sr * PITCH_SHIFTER_LATENCY_MS / 1000.0).round() as usize).max(16);
@@ -558,10 +595,30 @@ impl PitchShifter {
         let cap = span.next_power_of_two();
         let mix_coeff = 1.0 - (-1.0 / (sr * 0.006)).exp();
         let smooth_h = ((sr * 0.0025).round() as usize).max(1);
+        let lpc_n = ((sr * LPC_WINDOW_MS / 1000.0).round() as usize).max(64);
+        let lpc_window: Vec<f32> = (0..lpc_n)
+            .map(|i| 0.54 - 0.46 * (2.0 * PI * i as f32 / (lpc_n - 1) as f32).cos())
+            .collect();
         Self {
             window_ms,
             sample_rate: sr,
             latency,
+            lpc_enabled: lpc_residual,
+            res_ring: vec![0.0; cap],
+            pre_ring: vec![0.0; cap],
+            lpc_k: [0.0; LPC_ORDER],
+            lpc_k_target: [0.0; LPC_ORDER],
+            lpc_hist: vec![[0.0; LPC_ORDER]; latency],
+            lpc_smooth: 1.0 - (-1.0 / (sr * 0.002)).exp(),
+            lpc_ana_b: [0.0; LPC_ORDER],
+            lpc_syn_b: [0.0; LPC_ORDER],
+            lpc_work: vec![0.0; lpc_n],
+            lpc_window,
+            lpc_hop: ((sr * LPC_HOP_MS / 1000.0).round() as usize).max(1),
+            lpc_counter: 0,
+            synth_ready: false,
+            prev_x: 0.0,
+            deemph_prev: 0.0,
             ring: vec![0.0; cap],
             smooth_ring: vec![0.0; cap],
             smooth_sum: 0.0,
@@ -580,6 +637,17 @@ impl PitchShifter {
 
     pub fn reset(&mut self) {
         self.ring.fill(0.0);
+        self.res_ring.fill(0.0);
+        self.pre_ring.fill(0.0);
+        self.lpc_k = [0.0; LPC_ORDER];
+        self.lpc_k_target = [0.0; LPC_ORDER];
+        self.lpc_hist.fill([0.0; LPC_ORDER]);
+        self.lpc_ana_b = [0.0; LPC_ORDER];
+        self.lpc_syn_b = [0.0; LPC_ORDER];
+        self.lpc_counter = 0;
+        self.synth_ready = false;
+        self.prev_x = 0.0;
+        self.deemph_prev = 0.0;
         self.smooth_ring.fill(0.0);
         self.smooth_sum = 0.0;
         self.written = 0;
@@ -625,6 +693,63 @@ impl PitchShifter {
         self.ring[slot]
     }
 
+    /// (Re)estimates the LPC all-pole envelope of the last 20 ms (Levinson-
+    /// Durbin, order 22, pre-emphasised, with a white-noise floor and
+    /// bandwidth expansion for stability). Called every 5 ms.
+    fn update_lpc(&mut self, n: i64) {
+        let nwin = self.lpc_work.len();
+        let mask = self.ring_mask;
+        let mut r = [0.0_f32; LPC_ORDER + 1];
+        for (i, slot) in self.lpc_work.iter_mut().enumerate() {
+            let idx = n - (nwin - 1 - i) as i64;
+            let xi = if idx >= 0 {
+                self.ring[(idx as usize) & mask]
+            } else {
+                0.0
+            };
+            let xp = if idx >= 1 {
+                self.ring[((idx - 1) as usize) & mask]
+            } else {
+                0.0
+            };
+            *slot = (xi - LPC_PREEMPH * xp) * self.lpc_window[i];
+        }
+        for (lag, value) in r.iter_mut().enumerate() {
+            let mut sum = 0.0_f32;
+            for i in lag..nwin {
+                sum += self.lpc_work[i] * self.lpc_work[i - lag];
+            }
+            *value = sum;
+        }
+        if r[0] <= 1e-12 {
+            return;
+        }
+        r[0] *= 1.0005;
+        let mut a = [0.0_f32; LPC_ORDER + 1];
+        a[0] = 1.0;
+        let mut error = r[0];
+        for m in 1..=LPC_ORDER {
+            let mut acc = r[m];
+            for j in 1..m {
+                acc -= a[j] * r[m - j];
+            }
+            let k = (acc / error).clamp(-0.95, 0.95);
+            self.lpc_k_target[m - 1] = k * 0.99;
+            let old = a;
+            a[m] = k;
+            for j in 1..m {
+                a[j] = old[j] - k * old[m - j];
+            }
+            error *= 1.0 - k * k;
+            if error <= 1e-12 {
+                for slot in &mut self.lpc_k_target[m..] {
+                    *slot = 0.0;
+                }
+                break;
+            }
+        }
+    }
+
     /// Processes one sample. `ratio == 1` is an exact zero-latency
     /// passthrough (the tracker still follows the voice so target-f0 control
     /// keeps working).
@@ -640,6 +765,46 @@ impl PitchShifter {
             self.smooth_sum -= self.ring[old_index];
         }
         self.smooth_ring[slot] = self.smooth_sum / h as f32;
+        let mut delayed_lpc = [0.0_f32; LPC_ORDER];
+        if self.lpc_enabled {
+            // Smoothly interpolate reflection coefficients (a convex
+            // combination stays inside the unit circle, so the lattice is
+            // always stable even during rapid formant movement).
+            let a = self.lpc_smooth;
+            for k in 0..LPC_ORDER {
+                self.lpc_k[k] += (self.lpc_k_target[k] - self.lpc_k[k]) * a;
+            }
+            // Save today's envelope and fetch the one from `latency` samples
+            // ago (same delay as the residual used for synthesis).
+            let lpc_slot = (n as usize) % self.lpc_hist.len().max(1);
+            if n >= self.latency as i64 {
+                delayed_lpc = self.lpc_hist[lpc_slot];
+            } else {
+                delayed_lpc = self.lpc_k;
+            }
+            self.lpc_hist[lpc_slot] = self.lpc_k;
+            // Causal pre-emphasis + inverse lattice filter (LPC residual).
+            let pre = x - LPC_PREEMPH * self.prev_x;
+            self.prev_x = x;
+            self.pre_ring[slot] = pre;
+            let mut f = pre;
+            for m in 0..LPC_ORDER {
+                let b_prev = self.lpc_ana_b[m];
+                let f_old = f;
+                let b_new = self.lpc_k[m] * f_old + b_prev;
+                f = f_old + self.lpc_k[m] * b_prev;
+                if m + 1 < LPC_ORDER {
+                    self.lpc_ana_b[m + 1] = b_new;
+                }
+            }
+            self.lpc_ana_b[0] = pre;
+            let residual = if f.is_finite() { f } else { 0.0 };
+            self.res_ring[slot] = residual;
+            if self.lpc_counter == 0 {
+                self.update_lpc(n);
+            }
+            self.lpc_counter = (self.lpc_counter + 1) % self.lpc_hop;
+        }
         self.written += 1;
         self.tracker.process(x);
 
@@ -650,6 +815,7 @@ impl PitchShifter {
                 self.voiced_mix = 0.0;
                 self.active = false;
             }
+            self.synth_ready = false;
             return x;
         }
         let ratio = ratio.clamp(MIN_RATIO, MAX_RATIO);
@@ -662,6 +828,11 @@ impl PitchShifter {
         let sr = self.sample_rate;
         let latency = self.latency as i64;
         let dry = self.read_at(n - latency);
+        let dry_grain = if self.lpc_enabled && n - latency >= 0 {
+            self.res_ring[((n - latency) as usize) & self.ring_mask]
+        } else {
+            dry
+        };
         let f0 = self.tracker.f0_hz();
         let voiced =
             matches!(f0, Some(hz) if (TRACK_MIN_F0_HZ * 0.9..=TRACK_MAX_F0_HZ * 1.1).contains(&hz));
@@ -731,7 +902,11 @@ impl PitchShifter {
         let mut sum_w = 0.0_f32;
         let mut sum_y = 0.0_f32;
         let nf = n as f64;
-        let ring = &self.ring;
+        let ring = if self.lpc_enabled {
+            &self.res_ring
+        } else {
+            &self.ring
+        };
         let ring_mask = self.ring_mask;
         let written = self.written;
         let read_ring = |index: i64| -> f32 {
@@ -758,7 +933,37 @@ impl PitchShifter {
             sum_w += w;
             sum_y += sample * w;
         }
-        let psola = if sum_w > 1e-3 { sum_y / sum_w } else { dry };
+        let psola = if sum_w > 1e-3 {
+            sum_y / sum_w
+        } else {
+            dry_grain
+        };
+        if self.lpc_enabled {
+            // Re-apply the LPC envelope after overlap-add, then de-emphasise.
+            let res_in = self.voiced_mix * psola + (1.0 - self.voiced_mix) * dry_grain;
+            if !self.synth_ready {
+                self.lpc_syn_b.fill(0.0);
+                self.lpc_syn_b[0] = dry;
+                self.deemph_prev = dry;
+                self.synth_ready = true;
+            }
+            // Inverse lattice: residual -> pre-emphasised speech, using the
+            // envelope of the residual's own timeline (delayed by latency).
+            let mut f = res_in;
+            for m in (0..LPC_ORDER).rev() {
+                let b_prev = self.lpc_syn_b[m];
+                let f_prev = f - delayed_lpc[m] * b_prev;
+                if m + 1 < LPC_ORDER {
+                    self.lpc_syn_b[m + 1] = delayed_lpc[m] * f_prev + b_prev;
+                }
+                f = f_prev;
+            }
+            self.lpc_syn_b[0] = f;
+            let ypre = f;
+            let y = ypre + LPC_PREEMPH * self.deemph_prev;
+            self.deemph_prev = y;
+            return if y.is_finite() { y } else { 0.0 };
+        }
         let out = self.voiced_mix * psola + (1.0 - self.voiced_mix) * dry;
         if out.is_finite() { out } else { 0.0 }
     }
@@ -949,7 +1154,8 @@ mod tests {
         let mut empty = TargetPitch::new();
         assert_eq!(empty.update(None, 0.01, 205.0), 0.0);
         assert_eq!(empty.update(Some(10.0), 0.01, 205.0), 0.0);
-        // Later drift of the speaker is followed slowly and without jumps.
+        // The locked estimate is frozen: ordinary drift of the measured
+        // median must not wobble the pitch of the preset.
         let mut prev = first;
         for _ in 0..100 {
             let shift = target.update(Some(120.0), 0.01, 205.0);
@@ -957,10 +1163,12 @@ mod tests {
             assert!(step <= TARGET_MAX_SHIFT_SLEW_ST_PER_S * 0.01 + 1e-4);
             prev = shift;
         }
-        assert!(prev < first, "a higher speaker needs less upward shift");
-        assert!(prev > first - 1.6, "adaptation must stay slow");
+        assert!(
+            (prev - first).abs() < 1e-4,
+            "shift wobbled: {first} -> {prev}"
+        );
         let est = target.estimate_hz().unwrap();
-        assert!(est > 110.0 && est < 120.0, "est {est}");
+        assert!((est - 110.0).abs() < 1.0, "estimate wobbled: {est}");
         // Changing the target (preset switch) starts a completely fresh
         // estimate: unshifted provisionally, then agreement required again.
         assert_eq!(target.update(Some(120.0), 0.05, 400.0), 0.0);
