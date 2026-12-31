@@ -48,7 +48,7 @@ In **Step 2**, below **"Use as a microphone in Discord, OBS or games"**, click *
 
 1. In **Real voice (AI)**, click **Download base models (~740 MB)** (one time, SHA-256 verified).
 2. Open the **Converter** tab and add a voice:
-   - **`.pth` model (RVC WebUI / Applio — RVC v2 with f0, 40 or 48 kHz):** choose the file (or drag & drop it onto the window). The first time, the app downloads the **converter pack** (~212 MB: embedded Python + PyTorch CPU + the RVC exporter, SHA-256 verified), converts the model to ONNX and installs it for you. If a FAISS `.index` file sits next to the model, it is copied into the new voice folder and used for retrieval automatically (see step 4). If you cancel the download or the connection drops, the partial file is kept and the button becomes **Resume converter pack download** — nothing is downloaded twice.
+   - **`.pth` model (RVC WebUI / Applio — RVC v2 with f0, 40 or 48 kHz):** choose the file (or drag & drop it onto the window). `.pt` and `.ckpt` checkpoints (the same PyTorch format saved under another extension) work too. The conversion keeps the weights in fp32 (no quantization/pruning), so it does not reduce quality. The first time, the app downloads the **converter pack** (~212 MB: embedded Python + PyTorch CPU + the RVC exporter, SHA-256 verified), converts the model to ONNX and installs it for you. If a FAISS `.index` file sits next to the model, it is copied into the new voice folder and used for retrieval automatically (see step 4). If you cancel the download or the connection drops, the partial file is kept and the button becomes **Resume converter pack download** — nothing is downloaded twice.
    - **`.onnx` generator:** choose it, pick 40 or 48 kHz and install — no converter pack needed. A `.index` file next to the `.onnx` is copied too.
    You can also put a folder with `rvc.json` + the generator `.onnx` in `%APPDATA%\VoiceChanger\models\rvc\<name>\` yourself and click **Refresh** in the voice selector. Use only your own voice or voices you are allowed to use.
 3. Keep **Processing block** at **300 ms (recommended)** — or press **Minimum latency** for the faster, lower-quality 100 ms mode. **Noise suppression (RNNoise)** is on by default: it removes background noise from the microphone before the AI voice (checkbox under the Processing block; 48 kHz only, other capture rates bypass it). **Noise filter** (high-pass 100 Hz + low-pass 7.6 kHz) removes rumble, hum and high hiss from the AI input.
@@ -102,6 +102,7 @@ Example `rvc.json` (`license` and `consent` are mandatory):
 - **Does it keep working when the window is hidden?** Yes — audio runs on its own threads; closing the window hides the app in the tray, and the `Ctrl+Alt+1…8` / `Ctrl+Alt+V` / `Ctrl+Alt+M` hotkeys work from any app, including fullscreen games.
 - **Which voices can I use?** Only your own voice or voices with permission — `rvc.json` must declare `license` and `consent`.
 - **Why does the AI voice add noise between words?** RVC is a generator: it can turn low-level room or microphone noise into breathy sounds, and it outputs its own noise even for quiet input. Turn on the **Noise filter**, raise the **NOISE GATE** threshold above your room noise and try **LEVEL MATCHING** at 75 % (it follows your microphone level like the official RVC `rms_mix_rate`). A model trained on noisy audio can still sound breathy — try another voice to compare.
+- **Does converting `.pth` to ONNX lose quality?** No - the Converter loads the checkpoint in float32, keeps every generator weight, folds weight normalization exactly (same tensors PyTorch uses at runtime) and exports an fp32 ONNX graph with no quantization or pruning. Only the training-only encoder (`enc_q`) is dropped, which inference never uses. Audited on a synthetic RVC v2 model: ONNX Runtime vs a float64 reference had the same fp32 rounding error as PyTorch itself.
 - **Are `.index` files supported?** Yes — if a FAISS `.index` file (RVC retrieval index) is in the voice folder (or next to the model when you install it), VoiceChanger reads it in pure Rust and blends the retrieved target-voice features before the generator. The **Index retrieval (FAISS)** slider controls the blend (default 75 %) and **PROTECT (UNVOICED SOUNDS)** (default 50 % = off; try 33 %) protects consonants and breaths on unvoiced frames. A voice without an `.index` still works normally.
 - **Why does Windows warn about the app?** It is not code-signed. The source is open (MIT) and you can inspect or build it.
 
@@ -111,7 +112,7 @@ Built with **Rust** (egui/eframe UI, cpal audio, ONNX Runtime + DirectML for AI)
 
 ```powershell
 cargo run -p vc-app --release          # run the app
-cargo test -p vc-dsp -p vc-presets -p vc-audio -p vc-cable -p vc-neural -p vc-rvc -p vc-app   # 128 tests + 3 ignored network tests
+cargo test -p vc-dsp -p vc-presets -p vc-audio -p vc-cable -p vc-neural -p vc-rvc -p vc-app   # 129 tests + 3 ignored network tests
 cargo about generate --offline about.hbs -o THIRD_PARTY_LICENSES.md   # refresh crate license texts
 ```
 

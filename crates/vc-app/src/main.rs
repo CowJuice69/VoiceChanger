@@ -235,6 +235,33 @@ fn gate_meter_step(current_db: f32, target_db: f32, dt: f32) -> f32 {
     current_db + (target_db - current_db) * alpha
 }
 
+/// How the Converter tab treats a chosen/dropped file, by extension.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ConverterFileKind {
+    /// PyTorch checkpoint (`.pth`, `.pt`, `.ckpt`) — converted to ONNX.
+    Checkpoint,
+    /// ONNX generator — installed directly.
+    Onnx,
+    /// Safetensors weights — not an RVC checkpoint format; explained to the user.
+    Safetensors,
+    /// Anything else.
+    Unsupported,
+}
+
+fn converter_file_kind(path: &Path) -> ConverterFileKind {
+    let ext = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .map(|value| value.to_ascii_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        "pth" | "pt" | "ckpt" => ConverterFileKind::Checkpoint,
+        "onnx" => ConverterFileKind::Onnx,
+        "safetensors" => ConverterFileKind::Safetensors,
+        _ => ConverterFileKind::Unsupported,
+    }
+}
+
 /// Plain-text diagnostics report copied by the "Copy diagnostics" button
 /// (English labels so bug reports are easy to read).
 fn format_diagnostics(input: &DiagnosticsInput) -> String {
@@ -1676,20 +1703,26 @@ impl VoiceChangerApp {
             self.conv.error = Some(lf!(l, "File not found: {p}", "Ficheiro não encontrado: {p}"));
             return;
         }
-        let ext = path
-            .extension()
-            .and_then(|value| value.to_str())
-            .map(|value| value.to_ascii_lowercase())
-            .unwrap_or_default();
-        let kind = match ext.as_str() {
-            "pth" => ConvFile::Pth(path),
-            "onnx" => ConvFile::Onnx(path),
-            _ => {
+        let kind = match converter_file_kind(&path) {
+            ConverterFileKind::Checkpoint => ConvFile::Pth(path),
+            ConverterFileKind::Onnx => ConvFile::Onnx(path),
+            ConverterFileKind::Safetensors => {
                 self.conv.error = Some(
                     lt!(
                         l,
-                        "Choose an RVC .pth model or an .onnx generator.",
-                        "Escolha um modelo RVC .pth ou um generator .onnx."
+                        "Safetensors files are not RVC voice models. Use the original .pth model (converted automatically) or an .onnx generator.",
+                        "Ficheiros safetensors não são modelos de voz RVC. Use o modelo .pth original (convertido automaticamente) ou um generator .onnx."
+                    )
+                    .to_string(),
+                );
+                return;
+            }
+            ConverterFileKind::Unsupported => {
+                self.conv.error = Some(
+                    lt!(
+                        l,
+                        "Choose an RVC model (.pth, .pt or .ckpt) or an .onnx generator.",
+                        "Escolha um modelo RVC (.pth, .pt ou .ckpt) ou um generator .onnx."
                     )
                     .to_string(),
                 );
@@ -1726,7 +1759,7 @@ impl VoiceChangerApp {
                     .and_then(|value| value.to_str())
                     .map(|value| value.to_ascii_lowercase())
                     .as_deref(),
-                Some("pth") | Some("onnx")
+                Some("pth") | Some("pt") | Some("ckpt") | Some("onnx") | Some("safetensors")
             )
         });
         let Some(path) = picked else {
@@ -2030,8 +2063,8 @@ impl VoiceChangerApp {
             ui,
             lt!(
                 l,
-                "Add a voice: convert an RVC v2 .pth model (40 or 48 kHz, with f0) to ONNX, or install an .onnx generator you already have. New voices appear in Real voice (AI).",
-                "Adicione uma voz: converta um modelo RVC v2 .pth (40 ou 48 kHz, com f0) para ONNX, ou instale um generator .onnx que já tenha. As vozes novas aparecem em Voz real (IA)."
+                "Add a voice: convert an RVC v2 .pth model (40 or 48 kHz, with f0; .pt and .ckpt checkpoints work too) to ONNX, or install an .onnx generator you already have. New voices appear in Real voice (AI).",
+                "Adicione uma voz: converta um modelo RVC v2 .pth (40 ou 48 kHz, com f0; checkpoints .pt e .ckpt também funcionam) para ONNX, ou instale um generator .onnx que já tenha. As vozes novas aparecem em Voz real (IA)."
             ),
         );
         ui.add_space(8.0);
@@ -2051,10 +2084,10 @@ impl VoiceChangerApp {
                 && let Some(path) = rfd::FileDialog::new()
                     .set_title(lt!(
                         l,
-                        "Choose an RVC v2 .pth model",
-                        "Escolha um modelo RVC v2 .pth"
+                        "Choose an RVC v2 model (.pth, .pt or .ckpt)",
+                        "Escolha um modelo RVC v2 (.pth, .pt ou .ckpt)"
                     ))
-                    .add_filter("RVC v2 model", &["pth"])
+                    .add_filter("RVC v2 model", &["pth", "pt", "ckpt"])
                     .pick_file()
             {
                 self.set_converter_file(path);
@@ -2084,8 +2117,8 @@ impl VoiceChangerApp {
                 ui,
                 lt!(
                     l,
-                    "or drag & drop a .pth / .onnx file onto the window",
-                    "ou arraste um ficheiro .pth / .onnx para a janela"
+                    "or drag & drop a .pth / .pt / .ckpt / .onnx file onto the window",
+                    "ou arraste um ficheiro .pth / .pt / .ckpt / .onnx para a janela"
                 ),
             );
         });
@@ -5369,5 +5402,42 @@ mod tests {
         assert_eq!(gate_meter_step(-35.0, -10.0, 0.0), -35.0);
         let settled = (0..200).fold(-30.0_f32, |db, _| gate_meter_step(db, -120.0, 0.05));
         assert!(settled < -110.0, "settled at {settled}");
+    }
+
+    #[test]
+    fn converter_accepts_pytorch_checkpoint_and_onnx_extensions() {
+        use std::path::Path;
+        // PyTorch checkpoints: .pth plus the .pt / .ckpt names tools save them under
+        // (any letter case). All go through the converter.
+        for name in [
+            "voice.pth",
+            "voice.pt",
+            "voice.ckpt",
+            "voice.PTH",
+            "voice.Pt",
+            "voice.CKPT",
+        ] {
+            assert_eq!(
+                converter_file_kind(Path::new(name)),
+                ConverterFileKind::Checkpoint,
+                "{name}"
+            );
+        }
+        // ONNX generators are installed directly, without converting.
+        assert_eq!(converter_file_kind(Path::new("voice.onnx")), ConverterFileKind::Onnx);
+        assert_eq!(converter_file_kind(Path::new("VOICE.ONNX")), ConverterFileKind::Onnx);
+        // Safetensors gets its own explanation instead of a generic error.
+        assert_eq!(
+            converter_file_kind(Path::new("voice.safetensors")),
+            ConverterFileKind::Safetensors
+        );
+        // Everything else is refused.
+        for name in ["voice.zip", "voice.bin", "voice", "voice.pth.bak", "index"] {
+            assert_eq!(
+                converter_file_kind(Path::new(name)),
+                ConverterFileKind::Unsupported,
+                "{name}"
+            );
+        }
     }
 }

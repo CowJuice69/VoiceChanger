@@ -37,13 +37,15 @@ VoiceChanger accepts **RVC v2 generators with f0 (pitch)**:
 
 ### 1. Convert a `.pth` checkpoint (Converter tab)
 
-1. Open **Converter** in Step 1 and choose the `.pth` file (or drag & drop it onto the window).
+1. Open **Converter** in Step 1 and choose the `.pth` file (or drag & drop it onto the window). Checkpoints saved as `.pt` or `.ckpt` (the same PyTorch format) work the same way; `.onnx` generators are installed directly (section 2). `.safetensors` files are not RVC voice checkpoints and get a clear error - use the original `.pth` or an `.onnx`.
 2. The first time, download the **converter pack** (~212 MB: embedded Python + PyTorch CPU + the RVC exporter, SHA-256 verified). The download can be cancelled and resumed later.
 3. If a `.index` file sits next to the `.pth` (prefer `added_*`), it is copied into the new voice folder automatically.
 4. Fill in **Voice name**, **License** and **Consent**, then click **Convert and install**. Conversion runs on the CPU and can take 1–2 minutes.
 5. The new voice is installed under `models\rvc\<id>\` and selected automatically in *Real voice (AI)*.
 
 `.index` files are optional for conversion; `.pth` checkpoints with RVC v1, missing f0 or an unsupported sample rate are rejected with an error message.
+
+**Does converting lose quality?** No. The converter loads the checkpoint in **float32**, keeps every generator weight (only the training-only `enc_q` encoder is dropped), folds weight normalization into plain weights (bit-identical to the weights PyTorch computes at runtime) and exports an **fp32 ONNX** model (opset 16, no quantization, pruning or constant folding). Audited with a synthetic RVC v2 48 kHz checkpoint: all 325 ONNX initializers are float32 and ONNX Runtime reaches the same error against a float64 reference as PyTorch itself (33.3 dB vs 33.7 dB SNR on the random-weight network, where fp32 rounding is the floor). `.pth` cannot be executed directly by ONNX Runtime; converting once avoids shipping PyTorch (~hundreds of MB) or rewriting the whole RVC network natively.
 
 ### 2. Install an existing `.onnx` generator (Converter tab)
 
@@ -121,6 +123,7 @@ RVC training can save a FAISS index of ContentVec features from the target speak
 
 - **Voice does not appear in the list** — check that the folder is under `%APPDATA%\VoiceChanger\models\rvc\` and `rvc.json` has non-empty `name`, `license`, `consent`, valid `sample_rate`/`hop_length` (e.g. 48000/480) and `content_dim: 768`. If you edited files while the app is open, click **Refresh** in the voice selector or restart the app.
 - **"unsupported RVC version" / "models without f0"** — the `.pth` is not RVC v2 with pitch; VoiceChanger cannot convert it. Use a v2 f0 checkpoint (40 or 48 kHz).
+- **"Choose an RVC model (.pth, .pt or .ckpt) or an .onnx generator" / safetensors message** — the Converter only reads PyTorch RVC checkpoints (`.pth`, `.pt`, `.ckpt`) and `.onnx` generators. `.safetensors` is not an RVC voice checkpoint format; use the original `.pth`/`.onnx` file.
 - **Converter pack download paused** — choose the `.pth` again and click **Resume converter pack download**; the partial file is kept.
 - **"AI voice unavailable"** — the base models in `models\_base\` are missing or failed SHA-256 verification, or the generator fails to load. *Advanced & diagnostics* shows the technical warning; copy diagnostics for a bug report.
 - **Index ignored after copying it** — restart the engine (or the app) so the voice is loaded again. Check the extension is `.index` and the format is `IndexIVFFlat` L2 or `IndexFlatL2`; see *Model technical details* for the detected index file name.

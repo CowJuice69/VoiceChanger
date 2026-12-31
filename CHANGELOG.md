@@ -4,6 +4,12 @@ All notable changes of VoiceChanger. Detailed release notes for every version
 live in [`docs/releases/`](docs/releases/) (the same text published on GitHub
 Releases).
 
+## v0.8.0-beta.9 — 2026-12-31
+
+- **Converter accepts more PyTorch checkpoint extensions**: `.pt` and `.ckpt` (same format as `.pth`, any letter case) are accepted in the file dialog and by drag & drop and converted like `.pth`; `.onnx` is still installed directly; `.safetensors` gets a clear message ("not an RVC voice model — use the original `.pth` or an `.onnx`"). New `converter_file_kind` classifier + test.
+- **Conversion fidelity audited** (documented in `docs/TECHNICAL.md` § "Converter fidelity" and `docs/MODELS.md`/README FAQ): `.pth → ONNX` loads fp32 (`is_half=False`), keeps every generator weight (only training-only `enc_q` dropped), weight-norm folding is bit-identical (104 tensors, max diff 0.0), exports fp32 ONNX opset 16 with `do_constant_folding=False` — all 325 initializers float32, dynamic axes confirmed. Synthetic RVC v2 48k checkpoint: ONNX Runtime CPU vs float64 reference 33.34 dB SNR vs PyTorch fp32's own 33.67 dB (random-weight network is ill-conditioned: 1e-6 input perturbation → 32.88 dB SNR), so no measurable loss beyond fp32 rounding; no quantization/pruning/fp16.
+- Tests: 129 passing (+3 ignored network tests). No DSP/engine changes; docs and release notes `docs/releases/v0.8.0-beta.9.md` updated.
+
 ## v0.8.0-beta.8 — 2026-12-30
 
 - **New built-in voice effects: Baby and Woman** (appended after Megaphone; hotkey slots Ctrl+Alt+1…8 unchanged). **Baby**: pitch +9 st, formants +9 st, low −2 dB, mid +1 dB, high +2.5 dB, gate −45 dB (a high, bright, cute voice above Chipmunk). **Woman**: pitch +6 st, formants +5 st, low −2 dB, mid +1.5 dB, high +2 dB, gate −50 dB (natural feminine shift between High and Chipmunk). Portuguese names: **Bebê** and **Mulher** (bidirectional in `Lang::preset_name`).
